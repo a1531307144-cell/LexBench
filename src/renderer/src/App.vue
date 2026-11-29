@@ -22,6 +22,7 @@ import { dropNoteHistory } from './composables/noteHistoryStore'
 import { runBeforeCloseFlushes } from './composables/beforeCloseFlush'
 import { dropCachedPdfBlob } from './composables/pdfBlobCache'
 import { syncThemeFromSettings, watchThemeAcrossWindows } from './composables/useTheme'
+import { syncMaterialFromSettings, watchMaterialAcrossWindows } from './composables/useMaterial'
 import { newOutlineId } from '@shared/outlineTree'
 import { createDefaultLayout, serializeParallelLayout } from '@shared/parallelLayout'
 import { TOPBAR_HINTS, pickDistinct } from '@shared/searchHints'
@@ -37,7 +38,8 @@ import type {
   ParallelViewListRow,
   SearchHit,
   SearchMode,
-  SearchOutcome
+  SearchOutcome,
+  FolderMode
 } from '@shared/types'
 
 /**
@@ -386,6 +388,31 @@ async function refreshGroups(): Promise<void> {
     groups.value = await window.lexbench.groups.list()
   } catch (e) {
     showError(e)
+  }
+}
+
+// ---------- 分类方案（2026-11-29 用户定：全局统一，两处切换钮改同一个设置） ----------
+
+/** 'tree'=层级（Finder 进入式，默认）；'flat'=平级（文档库现状两栏） */
+const FOLDER_MODE_KEY = 'folder_mode'
+const folderMode = ref<FolderMode>('tree')
+
+async function setFolderMode(mode: FolderMode): Promise<void> {
+  if (folderMode.value === mode) return
+  folderMode.value = mode
+  try {
+    await window.lexbench.settings.set(FOLDER_MODE_KEY, mode)
+  } catch (e) {
+    showError(e)
+  }
+}
+
+async function loadFolderMode(): Promise<void> {
+  try {
+    const v = await window.lexbench.settings.get(FOLDER_MODE_KEY)
+    folderMode.value = v === 'flat' ? 'flat' : 'tree'
+  } catch {
+    folderMode.value = 'tree'
   }
 }
 
@@ -977,7 +1004,7 @@ const topComposing = ref(false)
 
 /**
  * 顶栏检索唯一执行体。pick=true 仅用于显式提交（回车/检索按钮）：
- * 法条定位命中时自动打开第一条；实时路径必须 pick=false——
+ * 首条命中是法条时（定位或全文）自动打开那一条；实时路径必须 pick=false——
  * 否则打字过程中「民法典 10」这种瞬时可定位态会把阅读器跳走。
  */
 async function runTopSearch(opts: { pick: boolean }): Promise<void> {
@@ -998,8 +1025,11 @@ async function runTopSearch(opts: { pick: boolean }): Promise<void> {
     topActive.value = 0
     // 结果落进小浮窗：不切页面、不占主区域，用户随手查一条就走
     searchPopOpen.value = true
-    // 法条定位命中 → 直接打开全页阅读并跳到那一条（仅显式提交）
-    if (opts.pick && out.mode === 'locate' && out.results[0]?.kind === 'article') {
+    // 首条命中是法条 → 直接打开全页阅读并跳到那一条（仅显式提交）。
+    // 定位命中与全文首条命中同等对待：用户预期与「法典内检索」一致——
+    // 回车/点检索就落到具体条文（如搜「离婚」直接进第一千零七十九条），
+    // 而不是只弹候选列表；浮层仍开着，想挑别的命中照常可选。
+    if (opts.pick && out.results[0]?.kind === 'article') {
       openResult(out.results[0])
     }
   } catch (e) {
@@ -1009,7 +1039,7 @@ async function runTopSearch(opts: { pick: boolean }): Promise<void> {
   }
 }
 
-/** 显式提交（检索按钮 / 回车兜底）：定位命中即打开第一条 */
+/** 显式提交（检索按钮 / 回车兜底）：首条命中是法条即打开那一条 */
 function doSearch(): void {
   clearTimeout(topTimer) // 收掉挂起的实时防抖，显式提交不被 pick:false 的实时请求反超
   void runTopSearch({ pick: true })
@@ -1308,6 +1338,7 @@ let unsubAiVis: (() => void) | null = null
 let unsubAiArticle: (() => void) | null = null
 let unsubBeforeClose: (() => void) | null = null
 let unsubTheme: (() => void) | null = null
+let unsubMaterial: (() => void) | null = null
 
 onMounted(() => {
   // 命名监听器，卸载时全部注销（修复旧版 #6）
@@ -1319,9 +1350,11 @@ onMounted(() => {
   window.addEventListener('dragover', onDragOver)
   window.addEventListener('drop', onDrop)
   document.addEventListener('click', onDocClickForMode)
-  // 主题：与设置表对齐（启动缓存先行上色），并跟随另一窗口的换肤
+  // 主题与材质：与设置表对齐（启动缓存先行上外观），并跟随另一窗口的换肤/换材质
   void syncThemeFromSettings()
   unsubTheme = watchThemeAcrossWindows()
+  void syncMaterialFromSettings()
+  unsubMaterial = watchMaterialAcrossWindows()
   // AI 独立窗：顶栏按钮态同步 + 窗内引用跳转转发
   unsubAiVis = window.lexbench.aiWindow.onVisibility((v) => {
     aiWinOpen.value = v
@@ -1351,7 +1384,8 @@ onMounted(() => {
     refreshGroups(),
     refreshNotes(),
     refreshNoteGroups(),
-    refreshParallelViews()
+    refreshParallelViews(),
+    loadFolderMode()
   ])
   void boot.then(() => void initOnboarding())
   void window.lexbench.app
@@ -1375,6 +1409,7 @@ onBeforeUnmount(() => {
   unsubAiArticle?.()
   unsubBeforeClose?.()
   unsubTheme?.()
+  unsubMaterial?.()
   clearTimeout(noticeTimer)
   clearTimeout(errorTimer)
   clearTimeout(topTimer)
@@ -1584,6 +1619,8 @@ onBeforeUnmount(() => {
           v-show="panelTab === 'library'"
           :documents="documents"
           :groups="groups"
+          :folder-mode="folderMode"
+          @set-folder-mode="setFolderMode"
           @open="openFromLibrary"
           @remove="askDelete"
           @mark-reviewed="markReviewed"
@@ -1597,6 +1634,8 @@ onBeforeUnmount(() => {
           :notes="notes"
           :note-groups="noteGroups"
           :active-id="activeOutline?.id ?? null"
+          :folder-mode="folderMode"
+          @set-folder-mode="setFolderMode"
           @open="openNote"
           @create="(gid) => createNote(gid)"
           @remove="askDeleteNote"

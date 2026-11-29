@@ -1002,28 +1002,31 @@ onBeforeUnmount(() => {
 
     </div>
 
-    <!-- 批注/修正浮窗（贴锚点定位；外点/Esc 落盘收起） -->
-    <div
-      v-if="annoPop.open"
-      class="sv-anno-pop"
-      :style="{ left: annoPop.pos.x + 'px', top: annoPop.pos.y + 'px' }"
-      @click.stop
-    >
-      <textarea
-        ref="annoPopEl"
-        v-model="annoPop.draft"
-        class="sv-anno-input"
-        :placeholder="annoPop.mode === 'fix' ? '修正条文内容（清空并点外部 = 取消）' : '写批注（清空并点外部 = 删除）'"
-        @keydown.esc.stop.prevent="commitPop"
-      ></textarea>
-      <div class="sv-anno-pop-foot">
-        <span class="sv-anno-time">{{ annoPop.time }}</span>
-        <button v-if="annoPop.mode === 'anno' && annoPop.id !== null" class="sv-anno-del" @click="deleteFromPop">
-          删除
-        </button>
-        <button class="sv-top-btn sv-anno-close" @click="commitPop">✕</button>
+    <!-- 批注/修正浮窗（贴锚点定位；外点/Esc 落盘收起）。
+         Teleport 到 body 顶层：平行视图里窗格按 z-index 分层，fixed 浮层留在窗格内会被压住点不到 -->
+    <Teleport to="body">
+      <div
+        v-if="annoPop.open"
+        class="sv-anno-pop"
+        :style="{ left: annoPop.pos.x + 'px', top: annoPop.pos.y + 'px' }"
+        @click.stop
+      >
+        <textarea
+          ref="annoPopEl"
+          v-model="annoPop.draft"
+          class="sv-anno-input"
+          :placeholder="annoPop.mode === 'fix' ? '修正条文内容（清空并点外部 = 取消）' : '写批注（清空并点外部 = 删除）'"
+          @keydown.esc.stop.prevent="commitPop"
+        ></textarea>
+        <div class="sv-anno-pop-foot">
+          <span class="sv-anno-time">{{ annoPop.time }}</span>
+          <button v-if="annoPop.mode === 'anno' && annoPop.id !== null" class="sv-anno-del" @click="deleteFromPop">
+            删除
+          </button>
+          <button class="sv-top-btn sv-anno-close" @click="commitPop">✕</button>
+        </div>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>
 

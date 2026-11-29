@@ -39,10 +39,18 @@ export interface DocGroupRow {
   id: number
   doc_type: DocType
   name: string
+  /** 父文件夹 id（NULL=根层）；迁移 022 起支持嵌套层级 */
+  parent_id: number | null
   created_at: string
-  /** 该文件夹下文档数 */
+  /** 该文件夹下文档数（直属，不含子文件夹） */
   doc_count: number
 }
+
+/**
+ * 分类方案（2026-11-29 用户定：全局统一，文档库/笔记栏共用一个设置）：
+ * 'tree'=层级（Finder 进入式，默认）；'flat'=平级（文档库现状两栏）
+ */
+export type FolderMode = 'tree' | 'flat'
 
 export interface ArticleRow {
   id: number

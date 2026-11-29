@@ -403,6 +403,17 @@ CREATE TABLE IF NOT EXISTS parallel_views (
 CREATE INDEX IF NOT EXISTS idx_parallel_views_updated ON parallel_views(updated_at);
 `
 
+// 022_doc_group_nest：文档分类文件夹支持嵌套层级（与 note_groups 的 parent_id 同一配方）。
+// - parent_id 自引用（NULL=根层）；现有行全部视为根层，零数据迁移；
+// - UNIQUE(doc_type, name) 保持不变（比笔记侧的同级查重更严格：同类型跨层也不允许重名）；
+// - 删除文件夹时子夹由 groups:remove 显式提升到父层，文档照旧归「未分类」；
+// - 表结构随 VACUUM INTO 自动进入数据包备份；旧数据包无 parent_id 数据，导入时默认 NULL。
+const MIGRATION_022_DOC_GROUP_NEST = `-- 022_doc_group_nest
+
+ALTER TABLE doc_groups ADD COLUMN parent_id INTEGER REFERENCES doc_groups(id);
+CREATE INDEX IF NOT EXISTS idx_doc_groups_parent ON doc_groups(parent_id, sort_order);
+`
+
 /** version 对应迁移文件名的数字前缀：user_version >= N 表示第 N 个迁移已执行 */
 const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 1, sql: MIGRATION_001_INIT },
@@ -425,7 +436,8 @@ const MIGRATIONS: ReadonlyArray<{ version: number; sql: string }> = [
   { version: 18, sql: MIGRATION_018_NOTE_GROUPS },
   { version: 19, sql: MIGRATION_019_SOURCE_KEY },
   { version: 20, sql: MIGRATION_020_NOTE_GROUP_NEST },
-  { version: 21, sql: MIGRATION_021_PARALLEL_VIEWS }
+  { version: 21, sql: MIGRATION_021_PARALLEL_VIEWS },
+  { version: 22, sql: MIGRATION_022_DOC_GROUP_NEST }
 ]
 
 /** 本版本认识的最高 schema 版本：数据包导入时用它挡「来自更新版本」的库 */

@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { registerBeforeCloseFlush } from '../composables/beforeCloseFlush'
 import ConfirmModal from './ConfirmModal.vue'
+import SelectMenu from './SelectMenu.vue'
+import type { SelectMenuOption } from './SelectMenu.vue'
 import { usePageZoom } from '../composables/usePageZoom'
 import { cachePdfBlob, getCachedPdfBlob } from '../composables/pdfBlobCache'
 import type { BookNoteRow, DocumentDetail, ExportFormat } from '@shared/types'
@@ -242,9 +244,23 @@ function openForm(): void {
   if (top < 8 || top + POP_H > vh - 8) top = vh - POP_H - 8
   top = Math.min(Math.max(8, top), Math.max(8, vh - POP_H - 8))
   const left = clampX(sel.rect.left + sel.rect.width / 2 - POP_W / 2)
+  // 平行视图内嵌：浮窗已 Teleport 到 body（视口定位），再按所属窗格矩形夹一次，
+  // 避免表单盖到相邻窗格上
+  let vw = window.innerWidth
+  let minX = 8
+  let maxX = vw - POP_W - 8
+  let topMin = 8
+  let topMax = vh - POP_H - 8
+  if (props.embedded && rootEl.value) {
+    const pane = rootEl.value.getBoundingClientRect()
+    minX = Math.max(8, Math.min(pane.left + 8, vw - POP_W - 8))
+    maxX = Math.min(vw - POP_W - 8, Math.max(minX, pane.right - POP_W - 8))
+    topMin = Math.max(8, Math.min(pane.top + 8, vh - POP_H - 8))
+    topMax = Math.min(vh - POP_H - 8, Math.max(topMin, pane.bottom - POP_H - 8))
+  }
   form.value = {
-    top,
-    left: Math.min(Math.max(8, left), window.innerWidth - POP_W - 8),
+    top: Math.min(Math.max(topMin, top), Math.max(topMin, topMax)),
+    left: Math.min(Math.max(minX, left), maxX),
     quote: sel.quote,
     startPara: sel.startPara,
     startOffset: sel.startOffset,
@@ -480,6 +496,16 @@ const pdfPage = ref(1)
 const notePageInput = ref(1)
 /** 缩放预设：由 URL 片段交给内置阅读器，切换时重建 blob 地址 */
 const pdfZoom = ref<'page-width' | 'page-fit' | '75' | '100' | '125' | '150'>('page-width')
+
+/** 缩放选项（SelectMenu 用；值与 pdfZoom 的联合类型一致） */
+const pdfZoomOptions: SelectMenuOption[] = [
+  { value: 'page-width', label: '适应宽度' },
+  { value: 'page-fit', label: '适应页面' },
+  { value: '75', label: '75%' },
+  { value: '100', label: '100%' },
+  { value: '125', label: '125%' },
+  { value: '150', label: '150%' }
+]
 
 // 隐藏 Chromium 自带工具栏/侧栏/状态栏，外面用应用自己的 PDF 顶栏；
 // 原生阅读器内部的当前页读不回来，所以页面输入只做“跳至”，不做实时回显。
@@ -803,18 +829,13 @@ onBeforeUnmount(() => {
           <span class="rv-pdf-spacer"></span>
           <label class="rv-pdf-zoom">
             缩放
-            <select
-              class="rv-pdf-select"
-              :value="pdfZoom"
-              @change="setPdfZoom(($event.target as HTMLSelectElement).value)"
-            >
-              <option value="page-width">适应宽度</option>
-              <option value="page-fit">适应页面</option>
-              <option value="75">75%</option>
-              <option value="100">100%</option>
-              <option value="125">125%</option>
-              <option value="150">150%</option>
-            </select>
+            <SelectMenu
+              size="bar"
+              :model-value="pdfZoom"
+              :options="pdfZoomOptions"
+              title="缩放"
+              @update:model-value="setPdfZoom($event)"
+            />
           </label>
           <button
             class="rv-pdf-btn"
@@ -924,29 +945,32 @@ onBeforeUnmount(() => {
       </aside>
     </div>
 
-    <!-- 记笔记小表单 -->
-    <div v-if="form" class="rv-pop" :style="{ top: form.top + 'px', left: form.left + 'px' }">
-      <div class="rv-pop-label">{{ form.pageLabel ? '批注位置' : '划选原文' }}</div>
-      <div v-if="form.pageLabel" class="rv-pop-quote">{{ form.pageLabel }}</div>
-      <div v-else class="rv-pop-quote">「{{ form.quote }}」</div>
-      <textarea
-        ref="noteAreaEl"
-        v-model="draft"
-        class="rv-pop-input"
-        rows="4"
-        placeholder="写下批注…（Ctrl+Enter 保存）"
-        @keydown.ctrl.enter="saveNote"
-        @keydown.meta.enter="saveNote"
-      ></textarea>
-      <div class="rv-pop-ops">
-        <span class="rv-pop-tip">保存后原文将高亮标记</span>
-        <span class="rv-flex"></span>
-        <button class="rv-mini" :disabled="saving" @click="cancelForm">取消</button>
-        <button class="rv-mini primary" :disabled="saving || !draft.trim()" @click="saveNote">
-          {{ saving ? '保存中…' : '保存' }}
-        </button>
+    <!-- 记笔记小表单：Teleport 到 body 顶层——
+         平行视图里窗格按 z-index 分层，fixed 浮层若留在窗格内会被其他窗格/层压住，点不到「取消」 -->
+    <Teleport to="body">
+      <div v-if="form" class="rv-pop" :style="{ top: form.top + 'px', left: form.left + 'px' }">
+        <div class="rv-pop-label">{{ form.pageLabel ? '批注位置' : '划选原文' }}</div>
+        <div v-if="form.pageLabel" class="rv-pop-quote">{{ form.pageLabel }}</div>
+        <div v-else class="rv-pop-quote">「{{ form.quote }}」</div>
+        <textarea
+          ref="noteAreaEl"
+          v-model="draft"
+          class="rv-pop-input"
+          rows="4"
+          placeholder="写下批注…（Ctrl+Enter 保存）"
+          @keydown.ctrl.enter="saveNote"
+          @keydown.meta.enter="saveNote"
+        ></textarea>
+        <div class="rv-pop-ops">
+          <span class="rv-pop-tip">保存后原文将高亮标记</span>
+          <span class="rv-flex"></span>
+          <button class="rv-mini" :disabled="saving" @click="cancelForm">取消</button>
+          <button class="rv-mini primary" :disabled="saving || !draft.trim()" @click="saveNote">
+            {{ saving ? '保存中…' : '保存' }}
+          </button>
+        </div>
       </div>
-    </div>
+    </Teleport>
 
     <ConfirmModal
       :visible="pendingDel !== null"
@@ -1480,17 +1504,6 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 
-.rv-pdf-select {
-  height: 24px;
-  padding: 0 4px;
-  border: 1px solid var(--lb-border);
-  border-radius: var(--lb-radius-xs);
-  background: var(--lb-panel);
-  color: var(--lb-text);
-  font-size: 12px;
-  outline: none;
-}
-
 .rv-pdf-canvas {
   flex: 1;
   min-height: 0;
@@ -1595,7 +1608,6 @@ onBeforeUnmount(() => {
   box-shadow: var(--lb-shadow-2);
 }
 
-.rv.is-embedded .rv-pop {
-  width: min(360px, calc(100% - 16px));
-}
+/* 旧的内嵌窄宽规则已死：rv-pop Teleport 到 body 后不再是 .rv 后代，
+   内嵌场景的定位/宽度钳制改由 openForm 按所属窗格矩形在 JS 里完成 */
 </style>

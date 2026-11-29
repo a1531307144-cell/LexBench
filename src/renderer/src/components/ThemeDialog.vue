@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { APP_THEMES } from '@shared/themes'
 import { activeThemeId, setTheme } from '../composables/useTheme'
+import { glassDensity, materialMode, setGlassDensity, setMaterial } from '../composables/useMaterial'
 
 const props = defineProps<{ visible: boolean }>()
 const emit = defineEmits<{ 'update:visible': [v: boolean] }>()
@@ -86,6 +87,43 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
                 </span>
                 <span v-if="activeThemeId === t.id" class="th-check">✓</span>
               </button>
+            </div>
+
+            <!-- 材质：与配色正交的第二维度。玻璃=chrome/浮层表面通透化，正文保持不透明 -->
+            <div class="th-group-title">材质</div>
+            <div class="th-material">
+              <div class="th-seg" role="group" aria-label="表面材质">
+                <button
+                  type="button"
+                  :class="{ on: materialMode === 'standard' }"
+                  :aria-pressed="materialMode === 'standard'"
+                  title="常规不透明表面"
+                  @click="setMaterial('standard')"
+                >
+                  标准
+                </button>
+                <button
+                  type="button"
+                  :class="{ on: materialMode === 'glass' }"
+                  :aria-pressed="materialMode === 'glass'"
+                  title="通透材质：顶栏 / 面板 / 对话框 / 菜单呈现玻璃质感"
+                  @click="setMaterial('glass')"
+                >
+                  玻璃
+                </button>
+              </div>
+              <div v-if="materialMode === 'glass'" class="th-density">
+                <span class="th-density-label">密度</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  :value="glassDensity"
+                  aria-label="玻璃密度"
+                  @input="setGlassDensity(Number(($event.target as HTMLInputElement).value))"
+                />
+                <span class="th-density-value">{{ glassDensity }}%</span>
+              </div>
             </div>
           </div>
 
@@ -280,5 +318,65 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 .th-done:hover {
   filter: brightness(1.06);
+}
+
+/* ---------- 材质（与配色正交） ---------- */
+.th-material {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.th-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--lb-radius-xs);
+  background: var(--lb-chip);
+  align-self: flex-start;
+}
+
+.th-seg button {
+  height: 28px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lb-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.th-seg button.on {
+  background: var(--lb-panel);
+  color: var(--lb-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.th-density {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.th-density-label {
+  font-size: 12px;
+  color: var(--lb-muted);
+  flex-shrink: 0;
+}
+
+.th-density input[type='range'] {
+  flex: 1;
+  accent-color: var(--lb-accent);
+  cursor: pointer;
+}
+
+.th-density-value {
+  font-size: 12px;
+  color: var(--lb-text);
+  min-width: 36px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 </style>

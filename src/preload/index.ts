@@ -142,16 +142,19 @@ const api = {
     deleteMessage: (id: number): Promise<void> => invoke('ai:deleteMessage', id)
   },
   groups: {
-    /** 某类型下的分类文件夹（含文档数）；不传类型则返回全部 */
+    /** 某类型下的分类文件夹（含文档数与父夹 id）；不传类型则返回全部 */
     list: (docType?: DocType): Promise<DocGroupRow[]> => invoke('groups:list', docType),
-    /** 新建分类文件夹（同类型下重名会被拒绝） */
-    create: (docType: DocType, name: string): Promise<DocGroupRow> =>
-      invoke('groups:create', docType, name),
+    /** 新建分类文件夹（同类型下重名会被拒绝）；parentId 传当前层文件夹 = 建子文件夹 */
+    create: (docType: DocType, name: string, parentId?: number | null): Promise<DocGroupRow> =>
+      invoke('groups:create', docType, name, parentId ?? null),
     rename: (id: number, name: string): Promise<void> => invoke('groups:rename', id, name),
-    /** 拖动排序：按传入 id 顺序重排（传同一类型下的完整顺序） */
+    /** 拖动排序：按传入 id 顺序重排（传同一层级的完整顺序） */
     reorder: (ids: number[]): Promise<void> => invoke('groups:reorder', ids),
-    /** 删除文件夹（其中文档移入「未分类」，不随之删除） */
-    remove: (id: number): Promise<void> => invoke('groups:remove', id)
+    /** 删除文件夹（子夹提升到父层，其中文档移入「未分类」，不随之删除） */
+    remove: (id: number): Promise<void> => invoke('groups:remove', id),
+    /** 移动文件夹到另一父层（null=提到根层）；禁止拖进自己/自己的后代 */
+    reparent: (id: number, parentId: number | null): Promise<void> =>
+      invoke('groups:reparent', id, parentId)
   },
   aiWindow: {
     /** 顶栏开关：开 / 切走独立 AI 窗（已开则隐藏、隐藏则显示、未开则新建） */

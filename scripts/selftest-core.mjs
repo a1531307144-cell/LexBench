@@ -263,7 +263,10 @@ console.log('=== 7f. 精准块排前 + 整词高亮（光污染）===', precOk ?
 const statuteDocId = (docs || []).find((d) => /^自测法规_/.test(d.title))?.id ?? null
 
 // 走 API 导入不会触发界面刷新列表（只有导入对话框会，同 selftest-reading 的做法）——
-// 重载页面让 App 重新拉文档列表，否则新卡片根本不在 DOM 里
+// 重载页面让 App 重新拉文档列表，否则新卡片根本不在 DOM 里。
+// 分类方案适配（2026-11-30 默认改「层级」）：本套件的文档库选择器按「平级」两栏编写，
+// 先把方案切到平级再 reload；套件结尾还原默认层级（层级模式导航由 selftest-groups/专项探针覆盖）。
+await evalJs(`window.lexbench.settings.set('folder_mode', 'flat')`)
 await evalJs(`(() => { location.reload(); return true })()`)
 for (let i = 0; i < 20; i++) {
   await new Promise((r) => setTimeout(r, 500))
@@ -780,5 +783,7 @@ for (const [name, ok] of checks) {
   if (!ok) pass = false
 }
 if (errors.length) console.log('\n控制台错误详情:\n' + errors.join('\n'))
+// 还原默认分类方案（层级）：本套件为适配旧选择器临时切到了平级
+await evalJs(`window.lexbench.settings.set('folder_mode', 'tree')`)
 rmSync(corpusTmp, { recursive: true, force: true })
 process.exit(pass ? 0 : 1)

@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ImportOutlineDialog from './ImportOutlineDialog.vue'
-import { flattenFolders, isSelfOrDescendant as isSelfOrAncestor, nextUntitledName } from '@shared/noteFolders'
-import type { NoteGroupRow, OutlineListRow, StarredArticleRow } from '@shared/types'
+import {
+  aggregateSubtreeCounts,
+  flattenFolders,
+  isSelfOrDescendant as isSelfOrAncestor,
+  nextUntitledName
+} from '@shared/noteFolders'
+import type { FolderMode, NoteGroupRow, OutlineListRow, StarredArticleRow } from '@shared/types'
 
 /**
  * 笔记浮层面板（Finder 式图形文件夹）：
@@ -25,6 +30,8 @@ const emit = defineEmits<{
   (e: 'groups-changed'): void
   /** 笔记列表需要重取（导入成功、笔记被移动/改名后） */
   (e: 'imported'): void
+  /** 切换分类方案（App 写 settings 并同步另一面板） */
+  (e: 'set-folder-mode', mode: FolderMode): void
 }>()
 
 const props = defineProps<{
@@ -33,6 +40,8 @@ const props = defineProps<{
   activeId: number | null
   /** 笔记自建分类（App 维护）；parent_id 非空表示嵌套在父文件夹内 */
   noteGroups: NoteGroupRow[]
+  /** 分类方案（全局统一）：tree=层级（现状 Finder）；flat=平级（隐藏新建子夹入口） */
+  folderMode: FolderMode
 }>()
 
 const panelEl = ref<HTMLElement | null>(null)
@@ -123,6 +132,16 @@ const foldersHere = computed<NoteGroupRow[]>(() =>
     .slice()
     .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'zh'))
 )
+
+/** flat 模式的文件夹计数：含全部后代（子夹不单独显示，内容不丢） */
+const aggNoteCounts = computed(() => {
+  const rows = props.noteGroups.map((g) => ({ id: g.id, parent_id: g.parent_id, count: g.note_count }))
+  return aggregateSubtreeCounts(rows)
+})
+
+function folderNoteCount(f: NoteGroupRow): number {
+  return props.folderMode === 'flat' ? (aggNoteCounts.value.get(f.id) ?? f.note_count) : f.note_count
+}
 
 /** 当前层的直属笔记（更新时间倒序） */
 const notesHere = computed<OutlineListRow[]>(() =>
@@ -324,6 +343,14 @@ function openMenu(e: MouseEvent, kind: MenuState['kind'], id: number): void {
 function closeMenu(): void {
   menu.value.open = false
   moveOpen.value = false
+}
+
+/** IME 组合中的回车/Esc 是「确认候选/取消组合」不是提交或取消编辑（keyCode 229 兼容旧实现） */
+function onImeKey(run: () => void, e: KeyboardEvent): void {
+  if (e.isComposing || e.keyCode === 229) return
+  e.stopPropagation()
+  e.preventDefault()
+  run()
 }
 
 /** 菜单项缓存的 menu.id 可能已被删（数据恢复 / 另开面板改动 / 文件夹被移出当前层）：
@@ -643,7 +670,7 @@ defineExpose({ refreshStarred })
             <path d="M8 3.5v9M3.5 8h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
           </svg>
         </button>
-        <button class="np-icon-btn" title="新建文件夹" @click="startCreateFolder">
+        <button v-if="folderMode === 'tree'" class="np-icon-btn" title="新建文件夹" @click="startCreateFolder">
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M8 4.5v6M5 7.5h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
             <path
@@ -654,6 +681,14 @@ defineExpose({ refreshStarred })
             />
           </svg>
         </button>
+        <div class="mode-switch" role="group" aria-label="分类方案">
+          <button type="button" :class="{ on: folderMode === 'flat' }" @click="emit('set-folder-mode', 'flat')">
+            平级
+          </button>
+          <button type="button" :class="{ on: folderMode === 'tree' }" @click="emit('set-folder-mode', 'tree')">
+            层级
+          </button>
+        </div>
       </span>
     </div>
 
@@ -738,8 +773,8 @@ defineExpose({ refreshStarred })
               type="text"
               placeholder="未命名文件夹"
               @click.stop
-              @keydown.enter.stop.prevent="commitCreateFolder"
-              @keydown.esc.stop="cancelCreateFolder"
+              @keydown.enter.stop.prevent="onImeKey(commitCreateFolder, $event)"
+              @keydown.esc.stop="onImeKey(cancelCreateFolder, $event)"
               @blur="onCreateBlur"
             />
           </div>
@@ -800,13 +835,13 @@ defineExpose({ refreshStarred })
               class="np-card-input"
               type="text"
               @click.stop
-              @keydown.enter.stop.prevent="commitRename"
-              @keydown.esc.stop="cancelRename"
+              @keydown.enter.stop.prevent="onImeKey(commitRename, $event)"
+              @keydown.esc.stop="onImeKey(cancelRename, $event)"
               @blur="onRenameBlur"
             />
             <template v-else>
               <span class="np-label" :title="f.name">{{ f.name }}</span>
-              <span class="np-sub">{{ f.note_count }} 项</span>
+              <span class="np-sub">{{ folderNoteCount(f) }} 项</span>
             </template>
           </div>
 
@@ -857,8 +892,8 @@ defineExpose({ refreshStarred })
               class="np-card-input"
               type="text"
               @click.stop
-              @keydown.enter.stop.prevent="commitRename"
-              @keydown.esc.stop="cancelRename"
+              @keydown.enter.stop.prevent="onImeKey(commitRename, $event)"
+              @keydown.esc.stop="onImeKey(cancelRename, $event)"
               @blur="onRenameBlur"
             />
             <span v-else class="np-label">{{ n.title }}</span>
@@ -906,7 +941,13 @@ defineExpose({ refreshStarred })
         @contextmenu.prevent
       >
         <template v-if="menu.kind === 'blank'">
-          <button class="np-menu-item" @click="startCreateFolder">新建文件夹</button>
+          <button
+            v-if="folderMode === 'tree' || currentId === null"
+            class="np-menu-item"
+            @click="startCreateFolder"
+          >
+            新建文件夹
+          </button>
           <button class="np-menu-item" @click="closeMenu(); $emit('create', currentId)">新建笔记</button>
         </template>
 
@@ -1627,5 +1668,32 @@ defineExpose({ refreshStarred })
   padding: 6px 10px 8px 32px;
   font-size: 11px;
   color: var(--lb-muted);
+}
+
+/* 分类方案切换（与文档库共用同一个设置；样式同 ws-mode 分段控件配方） */
+.mode-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--lb-radius-xs);
+  background: var(--lb-chip);
+}
+
+.mode-switch button {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lb-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mode-switch button.on {
+  background: var(--lb-panel);
+  color: var(--lb-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 </style>

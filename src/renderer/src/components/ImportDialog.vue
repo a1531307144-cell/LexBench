@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { DocGroupRow, ImportResultItem, ImportTypeChoice } from '@shared/types'
+import SelectMenu from './SelectMenu.vue'
+import type { SelectMenuOption } from './SelectMenu.vue'
 
 /** 待导入文件（路径仅用于交回主进程读取；经原生对话框选择时拿不到大小，记 0） */
 interface ImportFileEntry {
@@ -54,10 +56,29 @@ watch(
   }
 )
 
-/** 当前所选类型下的分类文件夹（自动识别时不可归入：类型未定，分组无从选择） */
+/** 当前所选类型下的根层分类文件夹（自动识别时不可归入：类型未定，分组无从选择；
+ *  只列根层——导入归组走平级语义，子夹归位交给层级模式里的拖拽） */
 const typeGroups = computed(() =>
-  typeSel.value === 'auto' ? [] : props.groups.filter((g) => g.doc_type === typeSel.value)
+  typeSel.value === 'auto'
+    ? []
+    : props.groups.filter((g) => g.doc_type === typeSel.value && (g.parent_id ?? null) === null)
 )
+
+/** 导入类型选项（SelectMenu 用） */
+const typeOptions: SelectMenuOption[] = [
+  { value: 'auto', label: '自动识别' },
+  { value: 'statute', label: '法规' },
+  { value: 'case', label: '案例' },
+  { value: 'book', label: '书籍资料' },
+  { value: 'other', label: '其他资料' }
+]
+
+/** 归入文件夹选项（SelectMenu 用）：不归入 / 现有文件夹 / 新建 */
+const groupOptions = computed<SelectMenuOption[]>(() => [
+  { value: '', label: '（不归入文件夹）' },
+  ...typeGroups.value.map((g) => ({ value: String(g.id), label: g.name })),
+  { value: NEW_GROUP, label: '＋ 新建文件夹…' }
+])
 
 /** 提交导入时传给主进程的 category：传【文件夹名】，主进程按「类型+名称」自动找组或建组 */
 const category = computed(() => {
@@ -237,28 +258,16 @@ onBeforeUnmount(() => clearTimeout(noteTimer))
 
           <label class="category-line">
             类型：
-            <select v-model="typeSel" class="type-select" :disabled="importing">
-              <option value="auto">自动识别</option>
-              <option value="statute">法规</option>
-              <option value="case">案例</option>
-              <option value="book">书籍资料</option>
-              <option value="other">其他资料</option>
-            </select>
+            <SelectMenu v-model="typeSel" :disabled="importing" :options="typeOptions" />
           </label>
 
           <label class="category-line">
             文件夹：
-            <select
+            <SelectMenu
               v-model="groupChoice"
-              class="type-select"
               :disabled="importing || typeSel === 'auto'"
-            >
-              <option value="">（不归入文件夹）</option>
-              <option v-for="g in typeGroups" :key="g.id" :value="String(g.id)">
-                {{ g.name }}
-              </option>
-              <option :value="NEW_GROUP">＋ 新建文件夹…</option>
-            </select>
+              :options="groupOptions"
+            />
           </label>
 
           <p v-if="typeSel === 'auto'" class="field-hint">选定具体类型后可归入文件夹</p>
@@ -466,22 +475,6 @@ onBeforeUnmount(() => clearTimeout(noteTimer))
   margin: 6px 0 0 48px;
   font-size: 12px;
   color: var(--lb-muted);
-}
-
-.type-select {
-  flex: 1;
-  height: 34px;
-  padding: 0 8px;
-  border: 1px solid var(--lb-border-strong);
-  border-radius: var(--lb-radius-xs);
-  font-size: 13px;
-  color: var(--lb-text);
-  outline: none;
-  background: var(--lb-panel);
-}
-
-.type-select:focus {
-  border-color: var(--lb-accent-2);
 }
 
 .result-block {

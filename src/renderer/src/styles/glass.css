@@ -1,0 +1,47 @@
+/* 通透材质（玻璃）：只作用于 chrome 与浮层表面，正文表面保持不透明保可读性。
+   启用条件 <html data-material="glass">；派生变量由 useMaterial 按密度写入：
+   --lb-glass-filter（模糊+饱和度+亮度）与 --lb-*-glass（color-mix 自当前主题色，
+   换肤即时跟随）。系统声明「减少透明度」时整组规则不生效，自动回退标准表面。 */
+
+@media (prefers-reduced-transparency: no-preference) {
+  /* ---------- chrome 条带：顶栏 / 竖排 / 工作区工具条 ---------- */
+  [data-material='glass'] .topbar,
+  [data-material='glass'] .rail,
+  [data-material='glass'] .ws-bar {
+    background: var(--lb-chrome-glass);
+    backdrop-filter: var(--lb-glass-filter);
+    -webkit-backdrop-filter: var(--lb-glass-filter);
+  }
+
+  /* 侧滑面板：实底是面板色（非 chrome），染色源跟随面板 */
+  [data-material='glass'] .rail-panel {
+    background: var(--lb-panel-glass);
+    backdrop-filter: var(--lb-glass-filter);
+    -webkit-backdrop-filter: var(--lb-glass-filter);
+  }
+
+  /* ---------- 对话框面板 ---------- */
+  [data-material='glass'] .dialog,
+  [data-material='glass'] .cm-dialog,
+  [data-material='glass'] .dp-card,
+  [data-material='glass'] .th-dialog {
+    background: var(--lb-panel-glass);
+    backdrop-filter: var(--lb-glass-filter);
+    -webkit-backdrop-filter: var(--lb-glass-filter);
+  }
+
+  /* ---------- 菜单与浮层 ---------- */
+  [data-material='glass'] .mode-pop,
+  [data-material='glass'] .search-pop,
+  [data-material='glass'] .selmenu-pop,
+  [data-material='glass'] .rv-pop,
+  [data-material='glass'] .sv-anno-pop,
+  [data-material='glass'] .np-menu,
+  [data-material='glass'] .ol-row-menu,
+  [data-material='glass'] .ol-menu,
+  [data-material='glass'] .mm-menu {
+    background: var(--lb-panel-glass);
+    backdrop-filter: var(--lb-glass-filter);
+    -webkit-backdrop-filter: var(--lb-glass-filter);
+  }
+}

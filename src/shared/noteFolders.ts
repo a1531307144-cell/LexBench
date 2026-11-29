@@ -98,3 +98,30 @@ export function isSelfOrDescendant(
   }
   return false
 }
+
+/**
+ * 把每层的直属计数聚合成「含全部后代」的计数（flat 模式的文件夹计数用）。
+ * - 每个文件夹的计数会沿着 parent 链传给每一层祖先（含自身原值）；
+ * - 孤儿（parent_id 指向不存在的行）向上聚合在缺失处截断，不会报错；
+ * - 成环时该支停止上传（seen 兜底），保证一定终止。
+ */
+export function aggregateSubtreeCounts<T extends { id: number; parent_id: number | null; count: number }>(
+  folders: T[]
+): Map<number, number> {
+  const out = new Map<number, number>()
+  for (const f of folders) out.set(f.id, f.count)
+  const byId = new Map(folders.map((f) => [f.id, f]))
+  for (const f of folders) {
+    if (f.count === 0) continue
+    const seen = new Set<number>([f.id])
+    let cur = f.parent_id
+    while (cur !== null && !seen.has(cur)) {
+      const p = byId.get(cur)
+      if (!p) break
+      out.set(cur, (out.get(cur) ?? 0) + f.count)
+      seen.add(cur)
+      cur = p.parent_id
+    }
+  }
+  return out
+}

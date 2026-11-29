@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import AiPanel from './components/AiPanel.vue'
 import AiSettingsDialog from './components/AiSettingsDialog.vue'
 import { syncThemeFromSettings, watchThemeAcrossWindows } from './composables/useTheme'
+import { syncMaterialFromSettings, watchMaterialAcrossWindows } from './composables/useMaterial'
 
 /**
  * AI 独立窗口壳（main.ts 按 ?aiWindow=1 挂载，替代主应用）：
@@ -52,16 +53,20 @@ function openArticleInMain(articleId: number): void {
 }
 
 let unsubTheme: (() => void) | null = null
+let unsubMaterial: (() => void) | null = null
 
 onMounted(() => {
   void syncThemeFromSettings()
   unsubTheme = watchThemeAcrossWindows()
+  void syncMaterialFromSettings()
+  unsubMaterial = watchMaterialAcrossWindows()
 })
 
 onBeforeUnmount(() => {
   clearTimeout(errTimer)
   clearTimeout(noticeTimer)
   unsubTheme?.()
+  unsubMaterial?.()
 })
 </script>
 

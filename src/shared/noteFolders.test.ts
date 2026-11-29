@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { flattenFolders, isSelfOrDescendant, nextUntitledName } from './noteFolders'
+import {
+  aggregateSubtreeCounts,
+  flattenFolders,
+  isSelfOrDescendant,
+  nextUntitledName
+} from './noteFolders'
 
 describe('nextUntitledName', () => {
   it('同级空闲时直接用基础名', () => {
@@ -79,5 +84,44 @@ describe('isSelfOrDescendant', () => {
   it('成环数据也能终止', () => {
     const loop = (id: number): number | null => ({ 1: 2, 2: 1 })[id] ?? null
     expect(isSelfOrDescendant(1, 99, loop)).toBe(false)
+  })
+})
+
+describe('aggregateSubtreeCounts', () => {
+  const rows = [
+    { id: 1, parent_id: null, count: 2 },
+    { id: 2, parent_id: 1, count: 3 },
+    { id: 3, parent_id: 2, count: 4 },
+    { id: 4, parent_id: null, count: 5 }
+  ]
+
+  it('计数沿 parent 链传给每一层祖先', () => {
+    const out = aggregateSubtreeCounts(rows)
+    expect(out.get(3)).toBe(4)
+    expect(out.get(2)).toBe(7) // 直属 3 + 子层 4
+    expect(out.get(1)).toBe(9) // 直属 2 + 2 层子夹 3 + 4
+    expect(out.get(4)).toBe(5)
+  })
+
+  it('空列表返回空 Map', () => {
+    expect(aggregateSubtreeCounts([]).size).toBe(0)
+  })
+
+  it('孤儿向上聚合在缺失处截断，不报错', () => {
+    const orphan = [{ id: 7, parent_id: 999, count: 1 }]
+    const out = aggregateSubtreeCounts(orphan)
+    expect(out.get(7)).toBe(1)
+    expect(out.has(999)).toBe(false)
+  })
+
+  it('成环数据也能终止', () => {
+    const loop = [
+      { id: 1, parent_id: 2, count: 1 },
+      { id: 2, parent_id: 1, count: 2 }
+    ]
+    const out = aggregateSubtreeCounts(loop)
+    // 环内互传一次后停止：1 = 自身 1 + 2 的 2；2 = 自身 2 + 1 的 1
+    expect(out.get(1)).toBe(3)
+    expect(out.get(2)).toBe(3)
   })
 })

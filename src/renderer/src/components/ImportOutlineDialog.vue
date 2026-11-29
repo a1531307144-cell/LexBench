@@ -352,6 +352,10 @@ const formatNames: Record<string, string> = { opml: 'OPML', html: 'HTML', md: 'M
   cursor: pointer;
 }
 
+.id-radio input[type='radio'] {
+  accent-color: var(--lb-accent);
+}
+
 .id-btns {
   display: flex;
   justify-content: flex-end;

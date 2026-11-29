@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, markRaw, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type {
   DocGroupRow,
   DocumentDetail,
@@ -66,7 +66,9 @@ const docAreaEl = ref<HTMLElement | null>(null)
 const floatEl = ref<HTMLElement | null>(null)
 const dropActive = ref(false)
 
-/** 文档详情缓存（同一文档开两窗时共用一份） */
+/** 文档详情缓存（同一文档开两窗时共用一份）。
+ *  整份详情含全部法条/段落（单部大法数 MB），markRaw 阻止深层代理——
+ *  否则每个窗格渲染都穿过 Proxy 读大对象，是卡顿的主要来源之一 */
 const details = reactive(new Map<number, DocumentDetail>())
 const paneErrors = reactive(new Map<string, string>())
 const loadingDocs = reactive(new Set<number>())
@@ -83,43 +85,130 @@ const splitRows = computed(() => splitRowsFor(docPanes.value.length))
 const rowRatios = computed(() => normalizeRowRatios(layout.value.rowRatios, splitRows.value.length))
 const colRatios = computed(() => normalizeColRatios(layout.value.colRatios, splitRows.value.length))
 
-const floatPanes = computed(() =>
-  [...layout.value.panes]
-    .map((pane, index) => ({ pane, index }))
-    .sort((a, b) => a.pane.z - b.pane.z || a.index - b.index)
-    .map((x) => x.pane)
-)
+/**
+ * 浮动窗渲染顺序 = panes 原序（创建序），DOM 保持稳定：
+ * 之前按 z 排 v-for，切焦点/置顶会在 DOM 里搬动元素——浏览器对被移动的 iframe 一律重载，
+ * PDF 窗口就是这样「选中即刷新、加窗重读整本」。叠放改由 floatZIndex 的 z-index 表达。
+ */
+const floatRenderPanes = computed(() => layout.value.panes)
 
-function rowStart(row: number): number {
-  let n = 0
-  for (let i = 0; i < row; i += 1) n += splitRows.value[i] ?? 0
-  return n
+/** 叠放次序（z 升序），只用于计算 z-index，不参与渲染 */
+const floatZOrder = computed(() => [...layout.value.panes].sort((a, b) => a.z - b.z))
+
+// ---------- 分屏扁平网格：窗格与分隔条都在同一父级下绝对定位 ----------
+// 之前按「行→列」嵌套渲染，加窗/行数变化会让窗格跨行搬动 → 阅读视图整批重挂（PDF 重载、位置跳动）。
+// 扁平化后窗格元素永不换父级，加窗只插入新元素、其余窗格只改几何。
+
+const SPLIT_GAP = 8 // 与 .ws-hsplit / .ws-csplit 的厚度一致
+const MIN_ROW_PX = 210 // 与旧 .ws-doc-row 的 min-height 一致
+const areaSize = reactive({ w: 0, h: 0 })
+let areaRO: ResizeObserver | undefined
+
+watch(docAreaEl, (el) => {
+  if (areaRO) {
+    areaRO.disconnect()
+    areaRO = undefined
+  }
+  if (!el) return
+  const measure = (): void => {
+    areaSize.w = el.clientWidth || 1
+    areaSize.h = el.clientHeight || 1
+  }
+  measure()
+  if (typeof ResizeObserver !== 'undefined') {
+    areaRO = new ResizeObserver(measure)
+    areaRO.observe(el)
+  }
+})
+
+interface GridLine {
+  row: number
+  x: number
+  y: number
+  w: number
+  h: number
 }
 
-function rowPanes(row: number): ParallelPane[] {
-  const start = rowStart(row)
-  return docPanes.value.slice(start, start + (splitRows.value[row] ?? 0))
+interface GridGeom {
+  height: number
+  paneRects: Map<string, { x: number; y: number; w: number; h: number }>
+  rowLines: GridLine[]
+  colLines: GridLine[]
+}
+
+/** 分屏几何：行高 = 行比例 × 可用高（210px 兜底，超出容器高则滚动，与旧行为一致） */
+const gridGeom = computed<GridGeom | null>(() => {
+  const rows = splitRows.value
+  const panes = docPanes.value
+  if (!rows.length || !panes.length || areaSize.w <= 0 || areaSize.h <= 0) return null
+  const usableH = areaSize.h - SPLIT_GAP * (rows.length - 1)
+  const rowH = rows.map((_, r) =>
+    Math.max((rowRatios.value[r] ?? 1 / rows.length) * usableH, MIN_ROW_PX)
+  )
+  const paneRects = new Map<string, { x: number; y: number; w: number; h: number }>()
+  const rowLines: GridLine[] = []
+  const colLines: GridLine[] = []
+  let y = 0
+  let idx = 0
+  for (let r = 0; r < rows.length; r += 1) {
+    const cols = rows[r] ?? 1
+    const h = rowH[r] ?? 0
+    const usableW = areaSize.w - (cols === 2 ? SPLIT_GAP : 0)
+    const col0w = cols === 2 ? (colRatios.value[r] ?? 0.5) * usableW : usableW
+    for (let c = 0; c < cols; c += 1) {
+      const pane = panes[idx]
+      if (!pane) break
+      paneRects.set(pane.id, {
+        x: c === 0 ? 0 : col0w + SPLIT_GAP,
+        y,
+        w: c === 0 ? col0w : Math.max(0, areaSize.w - col0w - SPLIT_GAP),
+        h
+      })
+      idx += 1
+    }
+    if (cols === 2) colLines.push({ row: r, x: col0w, y, w: SPLIT_GAP, h })
+    y += h
+    if (r < rows.length - 1) {
+      rowLines.push({ row: r, x: 0, y, w: areaSize.w, h: SPLIT_GAP })
+      y += SPLIT_GAP
+    }
+  }
+  const height = Math.max(
+    areaSize.h,
+    rowH.reduce((a, b) => a + b, 0) + SPLIT_GAP * (rows.length - 1)
+  )
+  return { height, paneRects, rowLines, colLines }
+})
+
+function gridPaneStyle(pane: ParallelPane): Record<string, string> {
+  const rect = gridGeom.value?.paneRects.get(pane.id)
+  if (!rect) return { position: 'absolute', left: '0', top: '0', width: '0', height: '0' }
+  return {
+    position: 'absolute',
+    left: `${rect.x}px`,
+    top: `${rect.y}px`,
+    width: `${rect.w}px`,
+    height: `${rect.h}px`
+  }
+}
+
+function gridRowLineStyle(line: GridLine): Record<string, string> {
+  return { position: 'absolute', left: `${line.x}px`, top: `${line.y}px`, width: `${line.w}px`, height: `${line.h}px` }
+}
+
+function gridColLineStyle(line: GridLine): Record<string, string> {
+  return { position: 'absolute', left: `${line.x}px`, top: `${line.y}px`, width: `${line.w}px`, height: `${line.h}px` }
 }
 
 function noteWidthStyle(): Record<string, string> {
   return { width: `${layout.value.noteRatio * 100}%` }
 }
 
-function rowStyle(row: number): Record<string, string | number> {
-  return { flexGrow: rowRatios.value[row] ?? 1 }
-}
-
-function paneFlexStyle(row: number, col: number): Record<string, string> {
-  if ((splitRows.value[row] ?? 0) !== 2) return { flex: '1 1 0' }
-  if (col === 0) return { flex: `0 0 calc(${(colRatios.value[row] ?? 0.5) * 100}% - 3px)` }
-  return { flex: '1 1 0' }
-}
-
 
 /** 浮动态层级：常驻窗最高（选中的常驻窗再高）> 选中普通窗 > 普通窗；
  *  仍低于 DocPicker(150)、顶栏(200) 与对话框 */
 function floatZIndex(pane: ParallelPane): number {
-  const all = floatPanes.value
+  const all = floatZOrder.value
   if (pane.pinned) {
     if (pane.id === activePaneId.value) return 120
     const i = all.filter((p) => p.pinned).findIndex((p) => p.id === pane.id)
@@ -175,7 +264,7 @@ async function ensureDetail(docId: number): Promise<void> {
   paneErrors.delete(`doc:${docId}`)
   try {
     const detail = await window.lexbench.library.getDocument(docId)
-    details.set(docId, detail)
+    details.set(docId, markRaw(detail))
   } catch (e) {
     paneErrors.set(`doc:${docId}`, e instanceof Error ? e.message : String(e ?? '文档打开失败'))
   } finally {
@@ -730,6 +819,10 @@ async function handleDrop(dt: DataTransfer | null): Promise<boolean> {
 onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onDragMove)
   document.body.style.userSelect = ''
+  if (areaRO) {
+    areaRO.disconnect()
+    areaRO = undefined
+  }
   clearTimeout(saveTimer)
   void saveNow(props.note?.id ?? null)
 })
@@ -816,58 +909,63 @@ onBeforeUnmount(() => {
             <p class="ws-doc-empty-sub">拖入的文件会先加入文档库，再在这里打开</p>
           </div>
 
-          <template v-for="(row, ri) in splitRows" :key="`row-${ri}`">
+          <!-- 扁平网格：窗格/分隔条全部绝对定位、同一个父级下渲染。
+               之前按行嵌套，加窗让行数变化时窗格跨行搬动 → 阅读视图整批重挂（PDF 重读、位置跳动） -->
+          <div v-if="gridGeom" class="ws-grid" :style="{ height: `${gridGeom.height}px` }">
+            <ParallelPaneFrame
+              v-for="pane in docPanes"
+              :key="pane.id"
+              class="ws-grid-pane"
+              :style="gridPaneStyle(pane)"
+              :pane="pane"
+              :title="paneTitle(pane)"
+              :active="isActive(pane)"
+              closable
+              allow-source
+              @activate="activatePane(pane.id)"
+              @close="closePane(pane.id)"
+              @pick-source="openPicker(pane.id)"
+            >
+              <ParallelDocPane
+                :pane="pane"
+                :detail="docDetail(pane)"
+                :error="docError(pane)"
+                :loading="!!pane.docId && loadingDocs.has(pane.docId) && !docDetail(pane)"
+                :narrow="paneNarrow(pane)"
+                :active="isActive(pane)"
+                :persist="isActive(pane)"
+                @close="closePane(pane.id)"
+                @error="emit('error', $event)"
+                @notice="emit('notice', $event)"
+                @doc-changed="reloadDoc(pane)"
+                @toggle-rail="maximizePane(pane.id)"
+              />
+            </ParallelPaneFrame>
             <div
-              v-if="ri > 0"
-              class="ws-hsplit"
+              v-for="line in gridGeom.rowLines"
+              :key="`rowline-${line.row}`"
+              class="ws-hsplit ws-split-abs"
               role="separator"
               aria-orientation="horizontal"
               title="拖动调整行高"
-              @pointerdown="startRowSplit(ri - 1, $event)"
+              :style="gridRowLineStyle(line)"
+              @pointerdown="startRowSplit(line.row, $event)"
             ></div>
-            <div class="ws-doc-row" :style="rowStyle(ri)">
-              <template v-for="(pane, ci) in rowPanes(ri)" :key="pane.id">
-                <div
-                  v-if="ci > 0"
-                  class="ws-csplit"
-                  role="separator"
-                  aria-orientation="vertical"
-                  title="拖动调整列宽"
-                  @pointerdown="startColSplit(ri, $event)"
-                ></div>
-                <ParallelPaneFrame
-                  :pane="pane"
-                  :title="paneTitle(pane)"
-                  :style="paneFlexStyle(ri, ci)"
-                  :active="isActive(pane)"
-                  closable
-                  allow-source
-                  @activate="activatePane(pane.id)"
-                  @close="closePane(pane.id)"
-                  @pick-source="openPicker(pane.id)"
-                >
-                  <ParallelDocPane
-                    :pane="pane"
-                    :detail="docDetail(pane)"
-                    :error="docError(pane)"
-                    :loading="!!pane.docId && loadingDocs.has(pane.docId) && !docDetail(pane)"
-                    :narrow="paneNarrow(pane)"
-                    :active="isActive(pane)"
-                    :persist="isActive(pane)"
-                    @close="closePane(pane.id)"
-                    @error="emit('error', $event)"
-                    @notice="emit('notice', $event)"
-                    @doc-changed="reloadDoc(pane)"
-                    @toggle-rail="maximizePane(pane.id)"
-                  />
-                </ParallelPaneFrame>
-              </template>
-            </div>
-          </template>
+            <div
+              v-for="line in gridGeom.colLines"
+              :key="`colline-${line.row}`"
+              class="ws-csplit ws-split-abs"
+              role="separator"
+              aria-orientation="vertical"
+              title="拖动调整列宽"
+              :style="gridColLineStyle(line)"
+              @pointerdown="startColSplit(line.row, $event)"
+            ></div>
+          </div>
         </div>
       </div>
 
-      <!-- 浮动：窗口可拖动/缩放/置顶；DOM 顺序决定叠放，避免 z-index 困住窗内浮层 -->
+      <!-- 浮动：窗口可拖动/缩放/置顶；叠放由 z-index 决定，DOM 顺序保持稳定（搬动 iframe 会触发重载） -->
       <div
         v-else
         ref="floatEl"
@@ -879,7 +977,7 @@ onBeforeUnmount(() => {
         @dragleave="onZoneDragLeave"
       >
         <ParallelPaneFrame
-          v-for="pane in floatPanes"
+          v-for="pane in floatRenderPanes"
           :key="pane.id"
           v-show="!maximizedPaneId || maximizedPaneId === pane.id"
           :style="floatStyle(pane)"
@@ -1107,13 +1205,19 @@ onBeforeUnmount(() => {
   outline-offset: -4px;
 }
 
-.ws-doc-row {
-  display: flex;
-  flex-basis: 0;
-  min-height: 210px;
-  flex-shrink: 0;
-  gap: 0;
-  padding: 2px 0;
+/* 扁平网格容器：窗格/分隔条按 gridGeom 绝对定位；行高超容器高时整体滚动 */
+.ws-grid {
+  position: relative;
+  width: 100%;
+}
+
+.ws-grid-pane {
+  position: absolute;
+}
+
+.ws-split-abs {
+  position: absolute;
+  z-index: 2;
 }
 
 .ws-hsplit {
