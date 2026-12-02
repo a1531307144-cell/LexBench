@@ -25,9 +25,11 @@ const SKIP_DIRS = new Set([
   '.git',
   'out',
   'release',
+  'release-new', // 构建输出（与 release 同类；曾因本机文件锁遗留，目录本身不入库）
   'dist',
   '.vite',
   '.claude',
+  '.workbuddy', // 工作区工具数据（会话记忆等），不属于仓库内容
   'pdf-assets' // pdfjs 解码资源（postinstall 从 node_modules 生成；第三方文件里的长数字常量会误报手机号）
 ])
 const SKIP_FILES = new Set(['package-lock.json'])

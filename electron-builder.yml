@@ -10,6 +10,15 @@ directories:
 files:
   - out/**
   - "!**/.DS_Store"
+  # 字体包（misans / lxgw-wenkai-webfont）是构建期原料：Vite 已把用到的 woff2
+  # 分片打进 out/renderer/assets，运行时不再读 npm 原始包，整体排除以瘦身安装包
+  - "!**/node_modules/misans/**"
+  - "!**/node_modules/lxgw-wenkai-webfont/**"
+
+# 只保留界面所需语言的 Chromium locale（默认全量 55 种约 49MB）
+electronLanguages:
+  - zh-CN
+  - en-US
 
 # 随包附带的预置法条（首次启动自动导入；仅公开法条文本，元数据已清洗）
 # 注意 order.json 必须一起打进去：它是分类文件夹的展示顺序，缺了会退回按目录名的
