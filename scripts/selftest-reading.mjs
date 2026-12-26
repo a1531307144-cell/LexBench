@@ -1,5 +1,5 @@
 // v0.4.0 阅读模式 CDP 自测：书籍导入 → 批注锚定（段内+跨段）→ 高亮恢复 → 进度 → 导出 → 清理
-// 前提：npm run dev 已启动（9222）。用法：node scripts/selftest-reading.mjs
+// 前提：npm run dev 已启动（9222；端口被占用时给 dev 和自测设同一个 LEXBENCH_DEBUG_PORT）。用法：node scripts/selftest-reading.mjs
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,7 +14,7 @@ for (let i = 1; i <= 14; i++) {
 const bookPath = join(tmp, '阅读模式自测书.txt').replace(/\//g, '\\')
 writeFileSync(bookPath, paras.join('\n'), 'utf-8')
 
-const pages = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
+const pages = await fetch(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`).then((r) => r.json())
 const page = pages.find((p) => p.type === 'page' && /localhost:5173/.test(p.url) && !p.url.includes('aiWindow'))
 if (!page) {
   console.log('FAIL: 未找到应用页面（dev 未启动？）')
@@ -55,6 +55,19 @@ const evalJs = async (expression) => {
 }
 const api = (call) => evalJs(`window.lexbench.${call}`)
 
+// 文档库默认是「层级」模式：根层只有类型入口，要先点进「书籍」才有文档卡片；
+// 「平级」模式下根层直接就是文档卡片。两种模式都走这一个入口
+const openDocByTitle = async (title) => {
+  await evalJs(`(() => { if (!document.querySelector('.doc-card')) document.querySelector('.fb-card.fb-type[data-type="book"]')?.click(); return 'ok' })()`)
+  for (let i = 0; i < 20; i++) {
+    if ((await evalJs(`document.querySelectorAll('.doc-card').length > 0`)) === true) break
+    await new Promise((r) => setTimeout(r, 300))
+  }
+  return evalJs(
+    `[...document.querySelectorAll('.doc-card')].find((r) => r.textContent.includes(${JSON.stringify(title)}))?.click() ?? 'no-card'`
+  )
+}
+
 // 等应用挂载
 let mounted = false
 for (let i = 0; i < 20; i++) {
@@ -72,6 +85,14 @@ const check = (name, ok) => {
   results.push([name, ok])
   console.log((ok ? '✅' : '❌'), name)
 }
+
+// PDF 是画在页面上的：页面不可见（dev 窗口被别的窗口完全遮住或最小化）时浏览器会暂停绘制，
+// 依赖渲染的断言会落空。先确认帧回调在跑，不可见时给出明确提示
+const pageVisible = await evalJs(
+  `new Promise((r) => { const t = setTimeout(() => r(false), 1500); requestAnimationFrame(() => { clearTimeout(t); r(true) }) })`
+)
+check('页面可见（dev 窗口未被完全遮挡）', pageVisible === true)
+if (pageVisible !== true) console.log('  提示：把 dev 窗口露到最前面（或最大化）再跑')
 
 // 2. 导入书籍（typeChoice='book'：一段一 chunk）
 const imported = await api(`library.importDocuments([${JSON.stringify(bookPath)}], '', 'book')`)
@@ -125,7 +146,7 @@ check('进度存取（null → 5）', p0 === null && p5?.paraIndex === 5)
 // 4. UI 层：打开阅读模式，验证段落渲染 + 高亮恢复（段内 mark + 跨段双段 mark）
 // 专题退场后首页即文档库，无需再切 Tab
 await new Promise((r) => setTimeout(r, 400))
-await evalJs(`[...document.querySelectorAll('.doc-card')].find((r) => r.textContent.includes('阅读模式自测书'))?.click()`)
+await openDocByTitle('阅读模式自测书')
 let uiReady = false
 for (let i = 0; i < 20; i++) {
   await new Promise((r) => setTimeout(r, 500))
@@ -219,7 +240,7 @@ check('清理完成（书籍与批注已删）', docs?.every((d) => d.id !== doc
 
 rmSync(tmp, { recursive: true, force: true })
 
-// ===== PDF 页面模式（内置 Chromium 阅读器） =====
+// ===== PDF 页面模式（自研阅读引擎；个别文件打不开时回退系统阅读器） =====
 console.log('\n=== PDF 页面模式 ===')
 
 function buildSamplePdf(pagesText) {
@@ -227,11 +248,13 @@ function buildSamplePdf(pagesText) {
   const objs = []
   objs.push('<< /Type /Catalog /Pages 2 0 R >>')
   const kids = pagesText.map((_, i) => `${3 + i * 2} 0 R`).join(' ')
+  // 字体对象排在全部页面之后：对象号随页数变（写死会在加页后指到某个页面对象上，文字就全丢了）
+  const fontNum = 3 + pagesText.length * 2
   objs.push(`<< /Type /Pages /Kids [${kids}] /Count ${pagesText.length} >>`)
   pagesText.forEach((text, i) => {
     const contentNum = 4 + i * 2
     const stream = `BT /F1 18 Tf 72 720 Td (${esc(text)}) Tj ET`
-    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${contentNum} 0 R /Resources << /Font << /F1 7 0 R >> >> >>`)
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${contentNum} 0 R /Resources << /Font << /F1 ${fontNum} 0 R >> >> >>`)
     objs.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
   })
   objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
@@ -277,35 +300,64 @@ await api(`reading.saveProgress(${pdfDocId}, 1)`)
 const pdfProg = await api(`reading.getProgress(${pdfDocId})`)
 check('进度按页存取', pdfProg?.paraIndex === 1)
 
-// UI：打开 → 内置阅读器 iframe（blob 地址）+ 页码工具条
+// UI：打开 → 自研阅读引擎就绪 + 页码工具条
 await evalJs('location.reload()')
 for (let i = 0; i < 20; i++) {
   await new Promise((r) => setTimeout(r, 500))
   if ((await evalJs(`!!document.querySelector('#app .topbar')`)) === true) break
 }
 await send('Runtime.enable', {})
-// 专题退场后首页即文档库，无需再切 Tab
 await new Promise((r) => setTimeout(r, 400))
-await evalJs(`[...document.querySelectorAll('.doc-card')].find((r) => r.textContent.includes('页面模式自测书'))?.click()`)
+await openDocByTitle('页面模式自测书')
 let pdfUiReady = false
-for (let i = 0; i < 24; i++) {
+for (let i = 0; i < 30; i++) {
   await new Promise((r) => setTimeout(r, 500))
-  if ((await evalJs(`!!document.querySelector('.rv .pdf-iframe')`)) === true) {
+  if ((await evalJs(`!!document.querySelector('.rv .pdfv[data-pdf-state="ready"]')`)) === true) {
     pdfUiReady = true
     break
   }
 }
-check('页面模式打开（内置阅读器 iframe）', pdfUiReady)
-const frameProbe = await evalJs(`(() => {
-  const f = document.querySelector('.pdf-iframe')
+check(
+  '页面模式打开（自研阅读引擎就绪，未回退系统阅读器）',
+  pdfUiReady && (await evalJs(`!document.querySelector('.rv .pdf-iframe')`)) === true
+)
+// 渲染是异步的：等起始页的画布出来
+const waitCanvas = async (page, tries = 20) => {
+  for (let i = 0; i < tries; i++) {
+    if ((await evalJs(`(document.querySelector('.pdfv-page[data-page="${page}"] canvas')?.width ?? 0) > 0`)) === true) return true
+    await new Promise((r) => setTimeout(r, 300))
+  }
+  return false
+}
+// 文字层在画布之后才渲染（供选中复制用）：等它出现指定文字
+const waitPageText = async (page, pattern, tries = 20) => {
+  for (let i = 0; i < tries; i++) {
+    const text = await evalJs(
+      `[...document.querySelectorAll('.pdfv-page[data-page="${page}"] .pdfv-text span')].map((n) => n.textContent).join('')`
+    )
+    if (pattern.test(text ?? '')) return true
+    await new Promise((r) => setTimeout(r, 300))
+  }
+  return false
+}
+// 这句话超出页宽，后半句被页面边界裁掉；文字层只收录页面上露出来的部分，所以匹配前半句
+const startDrawn = await waitCanvas(2)
+const startText = await waitPageText(2, /cross page note test/)
+const engineProbe = await evalJs(`(() => {
+  const el = document.querySelector('.rv .pdfv')
   return {
-    srcPrefix: (f?.src ?? '').slice(0, 12),
-    hasPageFrag: (f?.src ?? '').includes('#page=2'),
-    totalHint: document.querySelector('.rv-page-ind')?.textContent?.trim() ?? ''
+    page: Number(el?.dataset.pdfPage),
+    pages: Number(el?.dataset.pdfPages),
+    totalHint: document.querySelector('.rv-page-ind')?.textContent?.trim() ?? '',
+    pageInput: document.querySelector('.rv-page-input')?.value ?? ''
   }
 })()`)
-check('blob 载入 + 进度恢复定位到第 2 页', frameProbe?.srcPrefix === 'blob:http://' && frameProbe.hasPageFrag === true)
-check('工具条显示总页数', (frameProbe?.totalHint ?? '').includes('共 3 页'))
+check('起始页已渲染（画布 + 可选中的文字层）', startDrawn && startText)
+check(
+  '进度恢复：打开即在第 2 页（页码与输入框一致）',
+  engineProbe?.pages === 3 && engineProbe?.page === 2 && engineProbe?.pageInput === '2'
+)
+check('工具条显示总页数', (engineProbe?.totalHint ?? '').includes('共 3 页'))
 
 // 跳页：填第 3 页 → 跳转
 await evalJs(`(() => {
@@ -316,15 +368,43 @@ await evalJs(`(() => {
   document.querySelector('[data-pdf-action="jump"]')?.click()
   return 'ok'
 })()`)
-await new Promise((r) => setTimeout(r, 800))
-const jumpProbe = await evalJs(`(document.querySelector('.pdf-iframe')?.src ?? '').includes('#page=3')`)
-check('跳页生效（地址片段指向第 3 页）', jumpProbe === true)
+await new Promise((r) => setTimeout(r, 600))
+const jumpDrawn = await waitCanvas(3)
+const jumpText = await waitPageText(3, /jump test/)
+const jumpPage = await evalJs(`Number(document.querySelector('.rv .pdfv')?.dataset.pdfPage)`)
+check('跳页生效（翻到第 3 页并渲染出该页文字）', jumpDrawn && jumpText && jumpPage === 3)
+
+// 兼容模式：切到系统阅读器（iframe 按当前页定位），再切回自研引擎仍在当前页
+await evalJs(`document.querySelector('[data-pdf-action="engine"]')?.click()`)
+let sysReady = false
+for (let i = 0; i < 20; i++) {
+  await new Promise((r) => setTimeout(r, 300))
+  if ((await evalJs(`!!document.querySelector('.rv .pdf-iframe')`)) === true) {
+    sysReady = true
+    break
+  }
+}
+const sysSrc = await evalJs(`document.querySelector('.rv .pdf-iframe')?.src ?? ''`)
+check('兼容模式：系统阅读器从当前页接着读', sysReady && sysSrc.startsWith('blob:') && sysSrc.includes('#page=3'))
+await evalJs(`document.querySelector('[data-pdf-action="engine"]')?.click()`)
+let backReady = false
+for (let i = 0; i < 30; i++) {
+  await new Promise((r) => setTimeout(r, 400))
+  const st = await evalJs(`document.querySelector('.rv .pdfv')?.dataset.pdfState ?? ''`)
+  if (st === 'ready') {
+    backReady = true
+    break
+  }
+}
+const backPage = await evalJs(`Number(document.querySelector('.rv .pdfv')?.dataset.pdfPage)`)
+check('切回自研引擎：仍在当前页', backReady && backPage === 3)
 
 const sideProbe = await evalJs(`document.querySelector('.rv-side')?.textContent?.includes('第 2 页') ?? false`)
 check('批注栏显示页笔记（第 2 页）', sideProbe === true)
 
 await api(`reading.deleteBookNote(${pageNote.id})`)
 await api(`library.deleteDocument(${pdfDocId})`)
+await evalJs(`localStorage.removeItem('lexbench:pdf:engine:${pdfDocId}'); 'ok'`)
 const pdfDocsAfter = await api('library.listDocuments()')
 check('PDF 清理完成', pdfDocsAfter?.every((d) => d.id !== pdfDocId))
 rmSync(pdfTmp, { recursive: true, force: true })

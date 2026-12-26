@@ -1,5 +1,5 @@
 // v0.3.0 核心链路 CDP 自测：导入 → 建库 → 法条定位 → 全文检索 → 阅读器翻页
-// 前提：npm run dev 已启动（开发模式开放 9222）。用法：node scripts/selftest-core.mjs
+// 前提：npm run dev 已启动（开发模式开放 9222；端口被占用时给 dev 和自测设同一个 LEXBENCH_DEBUG_PORT）。用法：node scripts/selftest-core.mjs
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +9,7 @@ function getJSON(url) {
   return fetch(url).then((r) => r.json())
 }
 
-const pages = await getJSON('http://127.0.0.1:9222/json')
+const pages = await getJSON(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`)
 const page = pages.find((p) => p.type === 'page' && /localhost:5173/.test(p.url) && !p.url.includes('aiWindow'))
 if (!page) {
   console.log('FAIL: 未找到应用页面（dev 未启动？）')

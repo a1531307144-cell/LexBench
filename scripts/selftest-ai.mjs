@@ -1,7 +1,7 @@
 // AI 助手 CDP 自测：多档案 CRUD / 密钥掩码 / 启用切换 / 未配置时的错误路径 / 归档
 //   + 双协议（OpenAI 兼容 & Anthropic 兼容）：线路格式、非流式取文、流式增量、错误提示
 // 协议部分对着本机假服务端跑（127.0.0.1 临时端口），无需真实 API Key、不联网
-// 前提：npm run dev 已启动（9222）。用法：node scripts/selftest-ai.mjs
+// 前提：npm run dev 已启动（9222；端口被占用时给 dev 和自测设同一个 LEXBENCH_DEBUG_PORT）。用法：node scripts/selftest-ai.mjs
 import { createServer } from 'node:http'
 
 const errors = []
@@ -87,7 +87,7 @@ const BASE_OPENAI = `http://127.0.0.1:${MOCK_PORT}/openai/v1`
 const BASE_ANTHROPIC = `http://127.0.0.1:${MOCK_PORT}/anthropic`
 console.log(`假服务端已就绪：127.0.0.1:${MOCK_PORT}`)
 
-const pages = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
+const pages = await fetch(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`).then((r) => r.json())
 const page = pages.find((p) => p.type === 'page' && /localhost:5173/.test(p.url) && !p.url.includes('aiWindow'))
 if (!page) {
   console.log('FAIL: dev 未启动')
@@ -377,7 +377,7 @@ await api('aiWindow.toggle()')
 let aiPage = null
 for (let i = 0; i < 10; i++) {
   await new Promise((r) => setTimeout(r, 300))
-  const ps = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
+  const ps = await fetch(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`).then((r) => r.json())
   aiPage = ps.find((p) => p.type === 'page' && p.url.includes('aiWindow'))
   if (aiPage) break
 }

@@ -39,6 +39,14 @@ export interface BookNoteInput {
   endOffset: number
 }
 
+/**
+ * PDF 引擎的运行时资源（取自安装包内的 pdfjs-dist）：
+ * cmap=字体映射表（未嵌入字体的中文 PDF 取字要用）/ font=标准字体 / wasm=图像解码器
+ * （CCITT、JBIG2、JPEG2000 编码的扫描页缺了它就是整页空白）。
+ * 渲染层页面在打包版是 file://，worker 与页面都读不了本地文件，所以由主进程读出转交。
+ */
+export type PdfAssetKind = 'cmap' | 'font' | 'wasm'
+
 // ---------- 数据包（阶段3 v0.5.0：设备间迁移 + 本地备份） ----------
 
 export interface BackupImportOutcome {

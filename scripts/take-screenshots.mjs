@@ -1,5 +1,5 @@
 // README 界面截图：驱动真实应用拍摄三个场景
-// 前提：npm run dev 已启动（9222）。用法：node scripts/take-screenshots.mjs
+// 前提：npm run dev 已启动（9222；端口被占用时给 dev 和本脚本设同一个 LEXBENCH_DEBUG_PORT）。用法：node scripts/take-screenshots.mjs
 import { writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const OUT = join(ROOT, 'docs', 'screenshots')
 
-const pages = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
+const pages = await fetch(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`).then((r) => r.json())
 const page = pages.find((p) => p.type === 'page' && /localhost:5173/.test(p.url) && !p.url.includes('aiWindow'))
 if (!page) {
   console.log('FAIL: 未找到应用页面')

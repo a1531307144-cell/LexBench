@@ -4,10 +4,11 @@
     <meta charset="UTF-8" />
     <title>法研台</title>
     <!-- frame-src/object-src 放行 blob:：PDF 原件做成 blob 地址交给内置阅读器（Chromium/PDFium）渲染；
-         script-src 的 wasm-unsafe-eval 供主进程之外可能用到的 WASM 能力 -->
+         worker-src 放行 blob:：自研 PDF 引擎的 worker 由内联源码建成 blob 模块运行（仅此一处用途）；
+         script-src 的 wasm-unsafe-eval 供 PDF 扫描页的 wasm 图像解码器使用 -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://localhost:5173 http://localhost:5173; frame-src 'self' file: blob:; object-src 'self' file: blob:"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://localhost:5173 http://localhost:5173; worker-src 'self' blob:; frame-src 'self' file: blob:; object-src 'self' file: blob:"
     />
   </head>
   <body>

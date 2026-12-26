@@ -5,11 +5,13 @@
 
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import type { DatabaseSync } from 'node:sqlite'
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { extname, join, resolve, sep } from 'node:path'
+import { dirname, extname, join, resolve, sep } from 'node:path'
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx'
-import type { BookNoteInput } from '../shared/ipc'
+import type { BookNoteInput, PdfAssetKind } from '../shared/ipc'
 import type { BookNoteRow, ExportFormat, ExportResult, ReadingProgress } from '../shared/types'
 import { getDb, getSetting, initDb, setSetting } from './db'
 import { assertAppSender } from './ipcGuard'
@@ -86,6 +88,29 @@ async function pdfPageCount(filePath: string): Promise<number> {
   } finally {
     await loadingTask.destroy()
   }
+}
+
+/** PDF 引擎运行时资源：kind → 包内目录（与渲染层 pdfEngine.ts 的取用一一对应） */
+const PDF_ASSET_DIRS: Record<PdfAssetKind, string> = {
+  cmap: 'cmaps',
+  font: 'standard_fonts',
+  wasm: 'wasm'
+}
+/** 已读资源的缓存（wasm 三个解码器合计不到 0.5MB，cmaps/字体按需各几十 KB） */
+const pdfAssetCache = new Map<string, Buffer>()
+let pdfjsRoot: string | null = null
+/**
+ * 定位包内的 pdfjs-dist 目录。
+ * 与上面动态 import 的入口用同一个说明符解析——开发版落在项目 node_modules、
+ * 打包版落在 asar 里，两边都不依赖写死的路径。
+ */
+function pdfjsPackageRoot(): string {
+  if (pdfjsRoot) return pdfjsRoot
+  const req = createRequire(join(app.getAppPath(), 'package.json'))
+  const entry = req.resolve('pdfjs-dist/legacy/build/pdf.mjs')
+  // <包根>/legacy/build/pdf.mjs → 上三级
+  pdfjsRoot = dirname(dirname(dirname(entry)))
+  return pdfjsRoot
 }
 
 // ---------- 行映射（node:sqlite 的整型可能以 bigint 到达，统一 Number() 收窄） ----------
@@ -422,6 +447,36 @@ export function registerReadingIpc(): void {
       ? archived
       : verifiedOriginalPath(row['original_path'], row['file_hash'])
     const buf = readFileSync(path)
+    // 拷出精确的 ArrayBuffer（Buffer 底层可能带池化偏移，直接给 buffer 会多发字节）
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer
+  })
+
+  // PDF 引擎的运行时资源（字体映射表 / 标准字体 / wasm 解码器）。
+  // 渲染层页面在打包版是 file://：worker 与页面都读不了本地文件，所以由主进程从包内读出转交。
+  // 传参全部走白名单——kind 只认三种目录、文件名不含路径分隔符，杜绝借此读取任意文件。
+  ipcMain.handle('reading:getPdfAsset', async (e, kind: PdfAssetKind, name: string): Promise<ArrayBuffer> => {
+    assertAppSender(e)
+    const dir = Object.hasOwn(PDF_ASSET_DIRS, kind) ? PDF_ASSET_DIRS[kind] : undefined
+    if (!dir) throw new Error('不支持的 PDF 资源类型')
+    if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
+      throw new Error('非法的 PDF 资源名')
+    }
+    const key = `${dir}/${name}`
+    let buf = pdfAssetCache.get(key)
+    if (!buf) {
+      try {
+        buf = await readFile(join(pdfjsPackageRoot(), dir, name))
+      } catch {
+        // 不带底层错误信息：ENOENT 文案里有本机绝对路径，不该经 IPC 出现在界面上
+        throw new Error(`读取 PDF 资源失败：${dir}/${name}`)
+      }
+      if (pdfAssetCache.size >= 128) pdfAssetCache.delete(pdfAssetCache.keys().next().value as string)
+      pdfAssetCache.set(key, buf)
+    } else {
+      // LRU：命中后挪到队尾
+      pdfAssetCache.delete(key)
+      pdfAssetCache.set(key, buf)
+    }
     // 拷出精确的 ArrayBuffer（Buffer 底层可能带池化偏移，直接给 buffer 会多发字节）
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer
   })

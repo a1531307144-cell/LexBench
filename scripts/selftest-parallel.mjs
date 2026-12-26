@@ -1,5 +1,5 @@
 // 平行视图 CDP 自测：一笔记一视图、分屏/浮动布局、分隔条、文档窗、笔记落盘、重置布局。
-// 前提：npm run dev 已启动（开发模式开放 9222，数据隔离在 %APPDATA%/lexbench-dev）。
+// 前提：npm run dev 已启动（开发模式开放 9222，端口被占用时给 dev 和自测设同一个 LEXBENCH_DEBUG_PORT；数据隔离在 %APPDATA%/lexbench-dev）。
 // 用法：node scripts/selftest-parallel.mjs
 import { writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,7 +12,7 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` :: ${detail}` : ''}`)
 }
 
-const pages = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
+const pages = await fetch(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`).then((r) => r.json())
 const page = pages.find(
   (p) => p.type === 'page' && /localhost:5173/.test(p.url) && !p.url.includes('aiWindow')
 )

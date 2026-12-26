@@ -1,11 +1,11 @@
 // 使用指引 CDP 自测：首启欢迎 → 九步走完 → 示例笔记保留 → 关于回放 → 跳过/已读落库。
 // 前提：dev 已启动，且以 `LEXBENCH_FORCE_ONBOARDING=1 npm run dev` 模拟「全新安装」
-//（打包版忽略这个环境变量）。用法：node scripts/selftest-guide.mjs
+//（打包版忽略这个环境变量；调试端口被占用时另设 LEXBENCH_DEBUG_PORT）。用法：node scripts/selftest-guide.mjs
 const GUIDE_KEY = 'onboarding:guide:v1'
 const SAMPLE_TITLE = '使用指引示例'
 const errors = []
 
-const pages = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
+const pages = await fetch(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`).then((r) => r.json())
 const page = pages.find((p) => p.type === 'page' && /localhost:5173/.test(p.url) && !p.url.includes('aiWindow'))
 if (!page) {
   console.log('FAIL: 未找到应用页面（dev 未启动？）')

@@ -1,5 +1,5 @@
 // v0.5.0 数据包 CDP 自测：导出（zip 结构）→ 变更 → 导入（覆盖恢复语义）
-// 前提：npm run dev 已启动（9222）。用法：node scripts/selftest-backup.mjs
+// 前提：npm run dev 已启动（9222；端口被占用时给 dev 和自测设同一个 LEXBENCH_DEBUG_PORT）。用法：node scripts/selftest-backup.mjs
 // 注意：导入会把库恢复到「导出时刻」的快照（当前数据先自动备份到 backups/），这是被测语义本身。
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -15,7 +15,7 @@ const zipPath = join(tmp, 'selftest-backup.zip').replace(/\//g, '\\')
 const markerPath = join(tmp, '迁移标记文档.txt').replace(/\//g, '\\')
 writeFileSync(markerPath, '这是数据包自测的标记文档，导入恢复后应当消失。', 'utf-8')
 
-const pages = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
+const pages = await fetch(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`).then((r) => r.json())
 const page = pages.find((p) => p.type === 'page' && /localhost:5173/.test(p.url) && !p.url.includes('aiWindow'))
 if (!page) {
   console.log('FAIL: dev 未启动')

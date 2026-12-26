@@ -258,7 +258,12 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-// 开发模式开放调试端口（自测/排查用；必须在 app ready 前注册；打包版不开启）
+// 开发模式开放调试端口（自测/排查用；必须在 app ready 前注册；打包版不开启）。
+// 9222 被别的工具占着（比如带调试端口的浏览器）时，用 LEXBENCH_DEBUG_PORT 换一个端口，自测脚本认同一个变量
 if (!app.isPackaged) {
-  app.commandLine.appendSwitch('remote-debugging-port', '9222')
+  const debugPort = process.env.LEXBENCH_DEBUG_PORT
+  app.commandLine.appendSwitch(
+    'remote-debugging-port',
+    debugPort && /^\d{2,5}$/.test(debugPort) ? debugPort : '9222'
+  )
 }

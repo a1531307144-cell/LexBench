@@ -1,10 +1,10 @@
 // 笔记库 CDP 自测：大纲编辑器（contenteditable 键位/折叠/自动保存/往返快照）+ 多选/拖拽
 // + 法条纯文本插入 + 撤销/重做 + 手动保存 + 星标 + 续读契约 + 分类/贴图
 // + 思维导图（编辑/拖动/缩放/往返/撤销）+ 通用导入 + 旧 ref 兼容。
-// 前提：npm run dev 已启动（开发模式开放 9222）。用法：node scripts/selftest-notes.mjs
+// 前提：npm run dev 已启动（开发模式开放 9222；端口被占用时给 dev 和自测设同一个 LEXBENCH_DEBUG_PORT）。用法：node scripts/selftest-notes.mjs
 const errors = []
 
-const pages = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
+const pages = await fetch(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`).then((r) => r.json())
 const page = pages.find((p) => p.type === 'page' && /localhost:5173/.test(p.url) && !p.url.includes('aiWindow'))
 if (!page) {
   console.log('FAIL: 未找到应用页面（dev 未启动？）')
@@ -378,7 +378,55 @@ const noRefApisOk = await evalJs(
 console.log('=== 8. 星标链路 ===')
 await evalJs(`[...document.querySelectorAll('.rail-item')].find(b => b.textContent.includes('文档库'))?.click()`)
 await sleep(300)
-await evalJs(`document.querySelector('.doc-card')?.click()`)
+// 界面列表可能还留着「已被别的套件经 API 删除」的文档卡片（API 删除不会刷新界面，点开会报文档不存在）：
+// 按库里真实存在的法规挑卡片。续读与缩放用例需要一篇条目够多的法规（至少 5 条，还要有目录）
+const allStatutes = await evalJs(
+  `window.lexbench.library.listDocuments().then((r) => (r ?? []).filter((d) => d.doc_type === 'statute').map((d) => ({ title: d.title, n: Number(d.article_count) || 0 })))`
+)
+// 优先挑条目最多的几篇：大部头法规通常带编/章标题，缩放后目录跳转的断言才有的测
+const bigStatutes = (Array.isArray(allStatutes) ? allStatutes : [])
+  .filter((d) => d.n >= 20)
+  .sort((a, b) => b.n - a.n)
+  .slice(0, 5)
+  .map((d) => d.title)
+const statuteTitles = bigStatutes.length ? bigStatutes : (Array.isArray(allStatutes) ? allStatutes.map((d) => d.title) : [])
+// 文档库默认是「层级」模式：根层是类型入口，进去先是分类文件夹，再进文件夹才有文档卡片；
+// 「平级」模式根层直接就是文档卡片。先逐层进入，直到出现合用的文档卡片
+await evalJs(`document.querySelector('.fb-card.fb-type[data-type="statute"]')?.click()`)
+await until(`() => document.querySelectorAll('.doc-card').length > 0`, 8)
+await evalJs(`(async () => {
+  const titles = ${JSON.stringify(statuteTitles)}
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+  const folders = () => [...document.querySelectorAll('.fb-card:not(.fb-type):not(.creating)')]
+  const hasGood = () => [...document.querySelectorAll('.doc-card')].some((c) =>
+    titles.some((t) => (c.querySelector('.doc-title')?.textContent ?? '').trim().startsWith(t.trim()))
+  )
+  let tries = 0
+  const visit = async (depth) => {
+    if (hasGood() || tries >= 10) return hasGood()
+    for (let i = 0; i < folders().length; i++) {
+      if (tries++ >= 10 || hasGood()) break
+      folders()[i]?.click()
+      await wait(300)
+      if (hasGood()) return true
+      if (depth < 2 && folders().length) {
+        if (await visit(depth + 1)) return true
+      }
+      document.querySelector('.fb-back')?.click()
+      await wait(250)
+    }
+    return hasGood()
+  }
+  return await visit(0)
+})()`)
+await evalJs(`(() => {
+  const titles = ${JSON.stringify(statuteTitles)}
+  const card = [...document.querySelectorAll('.doc-card')].find((c) =>
+    titles.some((t) => (c.querySelector('.doc-title')?.textContent ?? '').trim().startsWith(t.trim()))
+  )
+  card?.click()
+  return !!card
+})()`)
 const inReading = await until(`() => !!document.querySelector('.sv-article')`)
 let starClickOk = false
 let starDbOk = false
@@ -433,7 +481,9 @@ const scrolledOrder = await evalJs(`(() => {
   const arts = [...document.querySelectorAll('.sv-article')]
   if (!sc || arts.length < 5) return null
   const target = arts[Math.floor(arts.length / 2)]
-  sc.scrollTop = target.offsetTop - 100
+  // 缩放 ≠ 1 时 offsetTop（未缩放坐标）与滚动位置（缩放后坐标）单位不一致，直接相减会少滚将近三成；
+  // 这里与下面的校验一样统一用视口坐标差
+  sc.scrollTop += target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 100
   sc.dispatchEvent(new Event('scroll'))
   return Number(target.getAttribute('data-order'))
 })()`)

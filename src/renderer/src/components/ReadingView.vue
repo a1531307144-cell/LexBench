@@ -3,15 +3,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { registerBeforeCloseFlush } from '../composables/beforeCloseFlush'
 import ConfirmModal from './ConfirmModal.vue'
 import SelectMenu from './SelectMenu.vue'
+import PdfViewer from './PdfViewer.vue'
 import type { SelectMenuOption } from './SelectMenu.vue'
 import { usePageZoom } from '../composables/usePageZoom'
 import { cachePdfBlob, getCachedPdfBlob } from '../composables/pdfBlobCache'
+import type { PdfZoom } from '@shared/pdfLayout'
+import { zoomFromValue, zoomPercentLabel, zoomToValue } from '@shared/pdfLayout'
 import type { BookNoteRow, DocumentDetail, ExportFormat } from '@shared/types'
 
 /**
  * 沉浸阅读器（doc_type='book'），双模式：
  * - 文字模式（docx/txt）：chunks 渲染段落，划选记笔记 → <mark class="bn"> 高亮恢复
- * - 页面模式（.pdf）：系统内置 PDF 阅读器（iframe file://）呈现原书页面，批注按页码记录
+ * - 页面模式（.pdf）：自研 PDF 引擎呈现原书页面（个别文件回退系统内置阅读器），批注按页码记录
  */
 const props = withDefaults(
   defineProps<{
@@ -471,10 +474,11 @@ function flashParaSeq(seq: number): void {
 }
 
 // ---------- PDF 页面模式 ----------
-
-// 采用系统内置 Chromium PDF 引擎（iframe 以 file:// 加载原件）：翻页/缩放/搜索由内置
-// 阅读器负责，兼容各类扫描件；批注按「页码 + 想法」记录（页笔记）。自研 pdfjs 渲染
-// 对部分扫描件（内容流非标准）读不出内容，已弃用。
+//
+// 默认走自研引擎（PdfViewer.vue：底色随主题、页码实时、缩放与跳页不重载）；
+// 个别文件解析不了或页面渲染失败时自动回退到系统内置阅读器（iframe），选择按文档记住。
+// 两种引擎共用下面这套工具条：跳页 / 缩放 / 裁边 / 兼容模式 / 本页笔记；批注按「页码 + 想法」记录。
+// 早先自研渲染被弃用（「部分扫描件读不出内容」）的根因在资源加载通路，见 composables/pdfEngine.ts。
 
 const isPdf = computed(() => props.doc.file_ext === '.pdf')
 
@@ -485,42 +489,118 @@ const { pageZoom, resetZoom } = usePageZoom({
   target: scrollEl,
   persist: () => props.persistZoom !== false
 })
-/** PDF 真实页数（主进程探测；失败时退回 chunk 数——扫描件恰好一页一 chunk） */
+type PdfEngine = 'own' | 'system'
+const ENGINE_KEY = 'lexbench:pdf:engine'
+const TRIM_KEY = 'lexbench:pdf:trim'
+const TRIM_HINT_KEY = 'lexbench:pdf:trim-hint'
+function readLocalFlag(key: string): string | null {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+function writeLocalFlag(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // 记不住就下次回到默认值，不影响使用
+  }
+}
+
+/** 当前用的阅读引擎：默认自研；回退过或用户手动切过的文档记住上次的选择 */
+const pdfEngine = ref<PdfEngine>(
+  readLocalFlag(`${ENGINE_KEY}:${props.doc.id}`) === 'system' ? 'system' : 'own'
+)
+/** 裁边（只显示扫描页的纸张区域）：按文档记住，默认关 */
+const pdfTrim = ref(readLocalFlag(`${TRIM_KEY}:${props.doc.id}`) === '1')
+/** PDF 真实页数（自研引擎解析完上报；系统阅读器下由主进程探测，失败时退回 chunk 数） */
 const pdfPageCount = ref(0)
 const pdfTotal = computed(() => pdfPageCount.value || props.doc.chunks.length)
-/** 原件字节的 blob 地址（http 页面不能直接载入 file://，用 blob 喂内置阅读器） */
+/** 真实页数是否已确认：确认前跳页不做上限钳制（文字版 PDF 的 chunk 是段落，不等于页数） */
+const pdfPagesKnown = ref(false)
+/** 原件字节（自研引擎直接吃字节；系统阅读器要用 blob 地址喂 iframe） */
 const pdfBlob = ref<Blob | null>(null)
 const pdfBlobUrl = ref('')
-/** 当前页（1 基）：用于跳页与页笔记定位（原生阅读器内部滚动读不回来，只代表“最后一次跳转”） */
+/** 起始页与就绪标志：定位信息（进度/检索命中）算完再挂阅读器，避免先开首页再跳一次 */
+const pdfReady = ref(false)
+const pdfInitialPage = ref(1)
+const pdfViewer = ref<InstanceType<typeof PdfViewer> | null>(null)
+const pageInputEl = ref<HTMLInputElement | null>(null)
+/** 当前页（1 基）：自研引擎下随滚动实时更新；系统阅读器内部滚动读不回来，只代表最后一次跳转 */
 const pdfPage = ref(1)
 const notePageInput = ref(1)
-/** 缩放预设：由 URL 片段交给内置阅读器，切换时重建 blob 地址 */
-const pdfZoom = ref<'page-width' | 'page-fit' | '75' | '100' | '125' | '150'>('page-width')
-
-/** 缩放选项（SelectMenu 用；值与 pdfZoom 的联合类型一致） */
-const pdfZoomOptions: SelectMenuOption[] = [
-  { value: 'page-width', label: '适应宽度' },
-  { value: 'page-fit', label: '适应页面' },
-  { value: '75', label: '75%' },
-  { value: '100', label: '100%' },
-  { value: '125', label: '125%' },
-  { value: '150', label: '150%' }
+/** 缩放设置：自研引擎直接按它排版；系统阅读器经 URL 片段接收 */
+const pdfZoom = ref<PdfZoom>({ type: 'width' })
+const PDF_ZOOM_PRESETS: PdfZoom[] = [
+  { type: 'width' },
+  { type: 'page' },
+  { type: 'scale', value: 0.75 },
+  { type: 'scale', value: 1 },
+  { type: 'scale', value: 1.25 },
+  { type: 'scale', value: 1.5 }
 ]
 
-// 隐藏 Chromium 自带工具栏/侧栏/状态栏，外面用应用自己的 PDF 顶栏；
-// 原生阅读器内部的当前页读不回来，所以页面输入只做“跳至”，不做实时回显。
+/** 缩放选项（SelectMenu 用）：固定预设 + 自由缩放后的当前比例（不在预设里时补一项，如实回显） */
+const pdfZoomOptions = computed<SelectMenuOption[]>(() => {
+  const list = PDF_ZOOM_PRESETS.map((z) => ({ value: zoomToValue(z), label: zoomPercentLabel(z) }))
+  if (pdfZoom.value.type === 'scale' && !list.some((o) => o.value === zoomToValue(pdfZoom.value))) {
+    list.push({ value: zoomToValue(pdfZoom.value), label: zoomPercentLabel(pdfZoom.value) })
+  }
+  return list
+})
+
+// 系统阅读器：隐藏 Chromium 自带工具栏/侧栏/状态栏，外面用应用自己的 PDF 顶栏
 const pdfViewerUrl = computed(() =>
   pdfBlobUrl.value
-    ? `${pdfBlobUrl.value}#page=${pdfPage.value}&zoom=${pdfZoom.value}&toolbar=0&navpanes=0&statusbar=0`
+    ? `${pdfBlobUrl.value}#page=${pdfPage.value}&zoom=${zoomToValue(pdfZoom.value)}&toolbar=0&navpanes=0&statusbar=0`
     : ''
 )
 
-/** 用当前页码重建 blob 地址（内置阅读器按 URL 片段跳页，换地址即重新定位） */
+/** 用当前页码与缩放重建 blob 地址（系统阅读器按 URL 片段定位，换地址即重新加载） */
 function rebuildBlobUrl(): void {
   const blob = pdfBlob.value
   if (!blob) return
   if (pdfBlobUrl.value) URL.revokeObjectURL(pdfBlobUrl.value)
   pdfBlobUrl.value = URL.createObjectURL(blob)
+}
+
+function setPdfEngine(next: PdfEngine, remember = true): void {
+  if (remember) writeLocalFlag(`${ENGINE_KEY}:${props.doc.id}`, next)
+  if (pdfEngine.value === next) return
+  pdfEngine.value = next
+  // 两个方向都从当前页接着读：换回自研时按当前页打开，换成系统时按当前页重建地址
+  pdfInitialPage.value = pdfPage.value
+  if (next === 'system') {
+    rebuildBlobUrl()
+    // 自研引擎加载失败后回退过来的：页数还没人报过，系统阅读器下要自己取（否则按段落数算）
+    ensurePdfPageCount()
+  }
+}
+
+/** 系统阅读器下页数以 PDF 目录为准（文字版 PDF 的 chunk 是段落，不等于页）；
+ *  不阻塞首屏：大文件探测慢时先显示 PDF，页数随后补上。自研引擎解析完会自己上报 */
+function ensurePdfPageCount(): void {
+  if (pdfPageCount.value > 0) return
+  const countDocId = props.doc.id
+  void window.lexbench.reading
+    .getPdfPageCount(countDocId)
+    .then((count) => {
+      if (props.doc.id !== countDocId || count <= 0) return
+      pdfPageCount.value = count
+      pdfPage.value = Math.min(Math.max(1, pdfPage.value), count)
+      notePageInput.value = pdfPage.value
+    })
+    .catch(() => {})
+}
+
+function togglePdfEngine(): void {
+  setPdfEngine(pdfEngine.value === 'own' ? 'system' : 'own')
+}
+
+function togglePdfTrim(): void {
+  pdfTrim.value = !pdfTrim.value
+  writeLocalFlag(`${TRIM_KEY}:${props.doc.id}`, pdfTrim.value ? '1' : '0')
 }
 
 async function loadPdf(): Promise<void> {
@@ -532,15 +612,9 @@ async function loadPdf(): Promise<void> {
       cachePdfBlob(props.doc.id, blob)
     }
     pdfBlob.value = blob
-    // 页数以 PDF 目录为准（文字版 PDF 的 chunk 是段落，不等于页）；
-    // 不阻塞首屏：大文件探测慢时先显示 PDF，页数随后补上
-    const countDocId = props.doc.id
-    void window.lexbench.reading
-      .getPdfPageCount(countDocId)
-      .then((count) => {
-        if (props.doc.id === countDocId && count > 0) pdfPageCount.value = count
-      })
-      .catch(() => {})
+    pdfReady.value = false
+    pdfPagesKnown.value = false
+    if (pdfEngine.value === 'system') ensurePdfPageCount()
     // 只有「一页一 chunk」的扫描件（chunk 正文全为空）里 seq 才是页序；
     // 文字版 PDF 的 chunk 是段落，把 seq 直接当页码会跳到不存在的页，
     // 而且随后的翻页会把越界页码写进阅读进度。
@@ -561,31 +635,95 @@ async function loadPdf(): Promise<void> {
         }
       }
     }
-    // 页数已知时夹紧，避免越界页码经 jumpToPdfPage/persistPdfPage 写回进度
+    // 页数已知时夹紧，避免越界页码写回进度（自研引擎的页数在解析完成后由 onPdfLoaded 夹紧）
     if (pdfPageCount.value > 0) {
       pdfPage.value = Math.min(Math.max(1, pdfPage.value), pdfPageCount.value)
       notePageInput.value = pdfPage.value
     }
-    rebuildBlobUrl()
+    pdfSavedPage = pdfPage.value
+    pdfInitialPage.value = pdfPage.value
+    if (pdfEngine.value === 'system') rebuildBlobUrl()
+    pdfReady.value = true
   } catch (e) {
     emit('error', `PDF 打开失败：${errText(e)}`)
   }
 }
 
-/** PDF 进度按页保存（文字模式的 saveProgressNow 不适用于页面模式） */
-function persistPdfPage(): void {
+/** 自研引擎：解析完成，上报真实页数 */
+function onPdfLoaded(total: number): void {
+  pdfPageCount.value = total
+  pdfPagesKnown.value = true
+  if (pdfPage.value > total) {
+    pdfPage.value = total
+    notePageInput.value = total
+    // 把库里越界的旧进度纠正过来（单页文档翻不了页，不补这一次就一直是越界值）
+    schedulePdfProgress()
+  }
+}
+
+/** 自研引擎：滚动中当前页变化 → 工具条与阅读进度跟着走 */
+function onPdfPageChange(page: number): void {
+  pdfPage.value = page
+  // 正在输入框里改页码时不覆盖
+  if (document.activeElement !== pageInputEl.value) notePageInput.value = page
+  schedulePdfProgress()
+}
+
+/** 自研引擎回退：打不开，或屏内多页渲染失败。
+ *  sticky = false 表示引擎自身没起来（临时故障）：这次切过去，但不把文档记成兼容模式 */
+function onPdfFallback(reason: 'load' | 'render', message: string, sticky = true): void {
+  setPdfEngine('system', sticky)
+  emit(
+    'notice',
+    reason === 'load'
+      ? `这份 PDF 未能正常显示（${message}），已改用系统阅读器`
+      : '有页面未能显示，已改用系统阅读器'
+  )
+}
+
+/** 自研引擎：起始页探测到扫描页自带黑框 → 提示一次可以开「裁边」 */
+function onPdfBlackFrame(): void {
+  if (pdfTrim.value) return
+  const key = `${TRIM_HINT_KEY}:${props.doc.id}`
+  if (readLocalFlag(key) === '1') return
+  writeLocalFlag(key, '1')
+  emit('notice', '检测到扫描页四周有黑边，点工具条「裁边」可以去掉')
+}
+
+let pdfProgTimer: ReturnType<typeof setTimeout> | undefined
+let pdfSavedPage: number | null = null
+
+/**
+ * PDF 进度按页保存（文字模式的 saveProgressNow 不适用于页面模式）。
+ * 滚动会连续改页码：防抖 400ms，关窗/卸载时由 persistPdfPageNow 冲刷。
+ */
+function schedulePdfProgress(): void {
+  clearTimeout(pdfProgTimer)
+  pdfProgTimer = setTimeout(persistPdfPageNow, 400)
+}
+
+function persistPdfPageNow(): void {
+  clearTimeout(pdfProgTimer)
+  pdfProgTimer = undefined
   if (props.guide || props.persistProgress === false) return
+  if (pdfSavedPage === pdfPage.value) return
+  pdfSavedPage = pdfPage.value
   void window.lexbench.reading
     .saveProgress(props.doc.id, pdfPage.value - 1)
     .catch((e) => emit('error', errText(e)))
 }
 
-/** 跳到指定页（1 基）：重建地址让内置阅读器定位 */
+/** 跳到指定页（1 基） */
 function jumpToPdfPage(page: number): void {
-  pdfPage.value = Math.min(Math.max(1, Math.round(page)), Math.max(1, pdfTotal.value))
-  notePageInput.value = pdfPage.value
-  rebuildBlobUrl()
-  persistPdfPage()
+  // 自研引擎的页数未确认前不设上限：越界由引擎自己夹紧
+  const upper =
+    pdfEngine.value === 'own' && !pdfPagesKnown.value ? Number.MAX_SAFE_INTEGER : Math.max(1, pdfTotal.value)
+  const p = Math.min(Math.max(1, Math.round(page)), upper)
+  pdfPage.value = p
+  notePageInput.value = p
+  if (pdfEngine.value === 'own') pdfViewer.value?.goToPage(p)
+  else rebuildBlobUrl()
+  schedulePdfProgress()
 }
 
 function stepPdfPage(delta: number): void {
@@ -593,10 +731,10 @@ function stepPdfPage(delta: number): void {
 }
 
 function setPdfZoom(value: string): void {
-  const allowed = ['page-width', 'page-fit', '75', '100', '125', '150'] as const
-  if (!(allowed as readonly string[]).includes(value)) return
-  pdfZoom.value = value as (typeof allowed)[number]
-  rebuildBlobUrl()
+  const z = zoomFromValue(value)
+  if (!z) return
+  pdfZoom.value = z
+  if (pdfEngine.value === 'system') rebuildBlobUrl()
 }
 
 /** 工具条「✎ 本页笔记」：按输入框页码创建批注，并同步阅读进度 */
@@ -607,7 +745,7 @@ function openPageNoteForm(): void {
   )
   pdfPage.value = p
   notePageInput.value = p
-  persistPdfPage()
+  schedulePdfProgress()
   const vh = window.innerHeight
   form.value = {
     top: Math.max(8, Math.round(vh / 2 - POP_H / 2)),
@@ -657,11 +795,13 @@ onMounted(async () => {
   unregisterFlush = registerBeforeCloseFlush(() => {
     clearTimeout(progTimer)
     progTimer = undefined
+    // 页面模式的进度按页码走另一条保存路径（防抖中的最后一页也要在这里落盘）
+    persistPdfPageNow()
     return saveProgressNow()
   })
   await reloadNotes()
   if (isPdf.value) {
-    // 页面模式：内置 PDF 阅读器加载原件；进度/检索命中都以页为定位（loadPdf 内处理）
+    // 页面模式：PDF 引擎加载原件；进度/检索命中都以页为定位（loadPdf 内处理）
     await loadPdf()
     return
   }
@@ -716,6 +856,7 @@ onBeforeUnmount(() => {
   if (pdfBlobUrl.value) URL.revokeObjectURL(pdfBlobUrl.value)
   // 续读契约：防抖未到期也要冲刷进度（切去笔记等场景不丢最后半秒位置）
   clearTimeout(progTimer)
+  persistPdfPageNow()
   void saveProgressNow()
   clearTimeout(backHintTimer)
   clearTimeout(sideFlashTimer)
@@ -786,7 +927,7 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="rv-main">
-      <!-- PDF 页面模式：原生阅读器负责渲染/滚动，应用只做外壳顶栏（跳页/缩放/本页笔记） -->
+      <!-- PDF 页面模式：阅读器负责渲染/滚动，应用只做外壳顶栏（跳页/缩放/裁边/本页笔记） -->
       <div v-if="isPdf" class="rv-pdf-frame">
         <div class="rv-pdf-bar">
           <button
@@ -800,6 +941,7 @@ onBeforeUnmount(() => {
           <label class="rv-pdf-jump">
             跳至
             <input
+              ref="pageInputEl"
               v-model.number="notePageInput"
               class="rv-page-input"
               type="number"
@@ -831,12 +973,35 @@ onBeforeUnmount(() => {
             缩放
             <SelectMenu
               size="bar"
-              :model-value="pdfZoom"
+              :model-value="zoomToValue(pdfZoom)"
               :options="pdfZoomOptions"
               title="缩放"
               @update:model-value="setPdfZoom($event)"
             />
           </label>
+          <button
+            class="rv-pdf-btn"
+            :class="{ on: pdfTrim }"
+            :disabled="pdfEngine !== 'own'"
+            data-pdf-action="trim"
+            title="裁掉扫描页四周的黑边（只影响显示，不改原文件）"
+            @click="togglePdfTrim"
+          >
+            裁边
+          </button>
+          <button
+            class="rv-pdf-btn"
+            :class="{ on: pdfEngine === 'system' }"
+            data-pdf-action="engine"
+            :title="
+              pdfEngine === 'own'
+                ? '个别文件显示异常时，改用系统内置阅读器'
+                : '当前为系统阅读器，点此换回（底色随主题、页码实时）'
+            "
+            @click="togglePdfEngine"
+          >
+            兼容模式
+          </button>
           <button
             class="rv-pdf-btn"
             data-pdf-action="page-note"
@@ -856,8 +1021,23 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <div class="rv-pdf-canvas">
+          <!-- 自研引擎：解析/渲染期间显示加载态；失败时发 fallback 切到下面的系统阅读器 -->
+          <PdfViewer
+            v-if="pdfEngine === 'own' && pdfReady && pdfBlob"
+            ref="pdfViewer"
+            :doc-id="doc.id"
+            :blob="pdfBlob"
+            :zoom="pdfZoom"
+            :initial-page="pdfInitialPage"
+            :trim="pdfTrim"
+            @update:page="onPdfPageChange"
+            @update:zoom="pdfZoom = $event"
+            @loaded="onPdfLoaded"
+            @fallback="onPdfFallback"
+            @black-frame="onPdfBlackFrame"
+          />
           <iframe
-            v-if="pdfViewerUrl"
+            v-else-if="pdfViewerUrl"
             :src="pdfViewerUrl"
             class="pdf-iframe"
             title="PDF 阅读器"
@@ -1435,13 +1615,13 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 
-/* ---------- PDF 页面模式（内置阅读器） ---------- */
+/* ---------- PDF 页面模式（自研引擎 / 系统阅读器回退） ---------- */
 .rv-pdf-frame {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--lb-panel-2);
+  background: var(--lb-bg);
 }
 
 /* 自定义 PDF 顶栏：原生工具栏已由 #toolbar=0 隐藏 */
@@ -1504,10 +1684,17 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 
+/* 阅读区底色跟随主题（--lb-bg）：扫描页是白纸，浅色主题下与底色几乎融为一体 */
 .rv-pdf-canvas {
   flex: 1;
   min-height: 0;
-  background: var(--lb-panel-2);
+  position: relative;
+  background: var(--lb-bg);
+}
+
+.rv-pdf-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .pdf-iframe {

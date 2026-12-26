@@ -1,5 +1,5 @@
 // 分类文件夹 CDP 自测：增删改 / 导入归组 / 移动 / 删除语义
-// 前提：npm run dev 已启动（9222）。用法：node scripts/selftest-groups.mjs
+// 前提：npm run dev 已启动（9222；端口被占用时给 dev 和自测设同一个 LEXBENCH_DEBUG_PORT）。用法：node scripts/selftest-groups.mjs
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,7 +14,7 @@ writeFileSync(
   'utf-8'
 )
 
-const pages = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
+const pages = await fetch(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`).then((r) => r.json())
 const page = pages.find((p) => p.type === 'page' && /localhost:5173/.test(p.url) && !p.url.includes('aiWindow'))
 if (!page) {
   console.log('FAIL: dev 未启动')
@@ -138,6 +138,8 @@ await api(`groups.remove(${gA.id})`)
 await api(`groups.remove(${gB.id})`)
 
 // 8. 「移动到…」下拉的收起行为（回归：此前点别处不关、点框体还会连带打开文档）
+//     「移动到…」下拉只在「平级」模式下有（层级模式靠拖拽归档）：这段临时切到平级，测完还原默认的层级
+await api(`settings.set('folder_mode', 'flat')`)
 await evalJs('location.reload()')
 for (let i = 0; i < 20; i++) {
   await new Promise((r) => setTimeout(r, 500))
@@ -147,6 +149,8 @@ await send('Runtime.enable', {})
 // 专题退场后首页即文档库，无需再切 Tab
 await new Promise((r) => setTimeout(r, 600))
 
+// 「移动到…」现在是自定义下拉（SelectMenu）：卡片内是触发器，列表 Teleport 到 body
+const MOVE_TRIGGER = '.selmenu-trigger[title="移动到分类文件夹"]'
 const openMover = await evalJs(`(() => {
   const btn = document.querySelector('.move-btn')
   if (!btn) return 'NO-BTN'
@@ -154,22 +158,29 @@ const openMover = await evalJs(`(() => {
   return 'ok'
 })()`)
 await new Promise((r) => setTimeout(r, 400))
-check('点「⇄」弹出移动下拉', openMover === 'ok' && (await evalJs(`!!document.querySelector('.move-select')`)) === true)
+check('点「⇄」弹出移动下拉', openMover === 'ok' && (await evalJs(`!!document.querySelector('${MOVE_TRIGGER}')`)) === true)
 
 // 点页面别处 → 应收起
 await evalJs(`document.querySelector('.library')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`)
 await new Promise((r) => setTimeout(r, 400))
-check('点别处后下拉自动收起', (await evalJs(`!document.querySelector('.move-select')`)) === true)
+check('点别处后下拉自动收起', (await evalJs(`!document.querySelector('${MOVE_TRIGGER}')`)) === true)
 
 // 点下拉框体本身 → 不应连带打开文档（阅读器/阅读页不应出现）
 await evalJs(`document.querySelector('.move-btn')?.click()`)
 await new Promise((r) => setTimeout(r, 300))
-const stillOpen = await evalJs(`!!document.querySelector('.move-select')`)
-await evalJs(`(() => { const s = document.querySelector('.move-select'); s?.dispatchEvent(new MouseEvent('click', { bubbles: true })); return 'ok' })()`)
+const stillOpen = (await evalJs(`!!document.querySelector('${MOVE_TRIGGER}')`)) === true
+// 展开列表，再点列表的框体（不是选项）
+await evalJs(`document.querySelector('${MOVE_TRIGGER}')?.click()`)
+await new Promise((r) => setTimeout(r, 300))
+const popOpen = (await evalJs(`!!document.querySelector('.selmenu-pop')`)) === true
+await evalJs(`document.querySelector('.selmenu-pop')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))`)
 await new Promise((r) => setTimeout(r, 500))
 // 判据：没有进入任何全页阅读区（中栏 Reader 已随专题退场，误点文档只会表现为阅读区整块打开）
 const openedDoc = await evalJs(`!!document.querySelector('main.reading-full')`)
-check('点下拉框体不会误打开文档', stillOpen === true && !openedDoc)
+check('点下拉框体不会误打开文档', stillOpen && popOpen && !openedDoc)
+await evalJs(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+// 还原默认分类方案（层级）
+await api(`settings.set('folder_mode', 'tree')`)
 
 // 9.5 老版 Word（.doc）：不再被文件类型白名单拦掉，而是交给解析器。
 //     真实 .doc 是二进制 OLE 容器，仓库里不放二进制夹具，所以这里用「后缀是 .doc 的坏文件」

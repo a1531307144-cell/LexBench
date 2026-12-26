@@ -21,6 +21,7 @@ import { GUIDE_KEY, buildGuideSteps } from './guide/guideSteps'
 import { dropNoteHistory } from './composables/noteHistoryStore'
 import { runBeforeCloseFlushes } from './composables/beforeCloseFlush'
 import { dropCachedPdfBlob } from './composables/pdfBlobCache'
+import { dropPdfDocument } from './composables/pdfEngine'
 import { syncThemeFromSettings, watchThemeAcrossWindows } from './composables/useTheme'
 import { syncMaterialFromSettings, watchMaterialAcrossWindows } from './composables/useMaterial'
 import { newOutlineId } from '@shared/outlineTree'
@@ -1253,6 +1254,8 @@ async function confirmDelete(): Promise<void> {
     await window.lexbench.library.deleteDocument(doc.id)
     // 文档已删：清掉它在渲染层占着的 PDF Blob（模块级 Map 是强引用，不主动删就得等 LRU）
     dropCachedPdfBlob(doc.id)
+    // 自研阅读引擎里已解析好的这份也一并释放
+    dropPdfDocument(doc.id)
     // 删除的正是打开中的文档时才关掉阅读视图
     if (reader.value && reader.value.data.id === doc.id) reader.value = null
     await refreshDocs()

@@ -14,6 +14,29 @@ files:
   # 分片打进 out/renderer/assets，运行时不再读 npm 原始包，整体排除以瘦身安装包
   - "!**/node_modules/misans/**"
   - "!**/node_modules/lxgw-wenkai-webfont/**"
+  # pdf.js（pdfjs-dist）运行时只用到三样：主进程解析 PDF 用的 legacy/build/pdf.mjs 与
+  # pdf.worker.mjs；经 IPC 读给自研阅读引擎的 wasm/、cmaps/、standard_fonts/。
+  # 其余都不随包——渲染层用的是构建期内联进 out/renderer 的副本；viewer、图片解码器、
+  # 沙箱、类型声明、source map 运行时用不到（约 30 MB）
+  - "!**/node_modules/pdfjs-dist/build/**"
+  - "!**/node_modules/pdfjs-dist/web/**"
+  - "!**/node_modules/pdfjs-dist/image_decoders/**"
+  - "!**/node_modules/pdfjs-dist/types/**"
+  - "!**/node_modules/pdfjs-dist/iccs/**"
+  - "!**/node_modules/pdfjs-dist/legacy/web/**"
+  - "!**/node_modules/pdfjs-dist/legacy/image_decoders/**"
+  - "!**/node_modules/pdfjs-dist/legacy/build/pdf.sandbox*.mjs"
+  - "!**/node_modules/pdfjs-dist/legacy/build/pdf.min.mjs"
+  - "!**/node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs"
+  - "!**/node_modules/pdfjs-dist/**/*.map"
+  - "!**/node_modules/pdfjs-dist/webpack.mjs"
+  - "!**/node_modules/pdfjs-dist/legacy/webpack.mjs"
+  - "!**/node_modules/pdfjs-dist/README.md"
+  - "!**/node_modules/pdfjs-dist/CODE_OF_CONDUCT.md"
+  # wasm 目录里同样用不到的：「无 wasm 时的纯 JS 回退解码器」（按真实地址动态 import 才能加载，
+  # 本应用走 IPC 取资源，占位地址下永远加载不了）和只被沙箱模块引用的脚本引擎
+  - "!**/node_modules/pdfjs-dist/wasm/*_nowasm_fallback.js"
+  - "!**/node_modules/pdfjs-dist/wasm/quickjs-eval.*"
 
 # 只保留界面所需语言的 Chromium locale（默认全量 55 种约 49MB）
 electronLanguages:

@@ -1,9 +1,9 @@
 // 自动更新（界面部分）CDP 自测：关于对话框 / 版本显示 / 手动检查更新 / 开发版提示
 // 真实打包版的更新链路另用「打包 + 低版本运行」实测（见项目记忆），此脚本覆盖界面与交互
-// 前提：npm run dev 已启动（9222）。用法：node scripts/selftest-update.mjs
+// 前提：npm run dev 已启动（9222；端口被占用时给 dev 和自测设同一个 LEXBENCH_DEBUG_PORT）。用法：node scripts/selftest-update.mjs
 const errors = []
 
-const pages = await fetch('http://127.0.0.1:9222/json').then((r) => r.json())
+const pages = await fetch(`http://127.0.0.1:${process.env.LEXBENCH_DEBUG_PORT || 9222}/json`).then((r) => r.json())
 const page = pages.find((p) => p.type === 'page' && /localhost:5173/.test(p.url) && !p.url.includes('aiWindow'))
 if (!page) {
   console.log('FAIL: dev 未启动')

@@ -6,6 +6,7 @@ import type {
   AiRunRequest,
   BackupImportOutcome,
   BookNoteInput,
+  PdfAssetKind,
   UpdateCheckInfo,
   UpdateStatus
 } from '../shared/ipc'
@@ -306,7 +307,10 @@ const api = {
       invoke('reading:getPdfData', documentId),
     /** PDF 真实页数（扫描件与文字版都准确） */
     getPdfPageCount: (documentId: number): Promise<number> =>
-      invoke('reading:getPdfPageCount', documentId)
+      invoke('reading:getPdfPageCount', documentId),
+    /** PDF 引擎运行时资源（字体映射表/标准字体/wasm 解码器），取自安装包内的 pdfjs-dist */
+    getPdfAsset: (kind: PdfAssetKind, name: string): Promise<ArrayBuffer> =>
+      invoke('reading:getPdfAsset', kind, name)
   },
   backup: {
     /** 弹出保存对话框 → 打包全部数据（数据库+原件+AI 配置）→ 写盘 */
